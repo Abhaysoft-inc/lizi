@@ -58,6 +58,12 @@ impl Controller {
     }
 
     fn capture(&self) -> Option<(Captured, f64)> {
+        // A card still on screen would be captured over the window (it can cover the
+        // address bar or the newest messages), so hide it first.
+        if platform::popup_visible() {
+            platform::hide_popup();
+            std::thread::sleep(Duration::from_millis(60));
+        }
         let t = Instant::now();
         match platform::capture_foreground() {
             // Hotkey pressed while our own island is focused: ignore.
@@ -201,6 +207,8 @@ fn analyze(
     };
     let ocr = platform::ocr(pixels, cap.width, h)?;
     let ocr_ms = ms(t);
+    // PDFs in a browser are only recognisable from the address bar.
+    let hint = router::refine_hint(hint, &cap.process, &ocr, h as f32);
 
     let t = Instant::now();
     let text = ocr.text();
@@ -252,8 +260,11 @@ fn analyze(
         Task::Table => match tasks::table(&ocr) {
             Some(o) => o,
             None if hint == AppHint::Pdf => {
-                task = Task::PdfSummary; // PDF without a table → summarize it cleanly
-                tasks::pdf_summary(llm, &text, &ctx)?
+                task = Task::PdfSummary; // PDF without a table → offer a summary
+                match request {
+                    None => tasks::ask_summary(&text), // ask first; Tab summarizes
+                    Some(_) => tasks::pdf_summary(llm, &text, &ctx)?,
+                }
             }
             None => {
                 task = Task::Generic; // no table visible: fall back to a suggestion

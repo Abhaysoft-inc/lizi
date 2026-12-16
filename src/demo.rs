@@ -1,5 +1,5 @@
 //! Preview the UI without OCR or a model:
-//!   $env:LIZI_DEMO="command"   (also: table, reply, working, banner, error)
+//!   $env:LIZI_DEMO="command"   (also: table, reply, ask, summary, working, banner, error)
 //! Handy for rehearsing the demo and for styling work.
 
 use crate::types::{Action, Phase, Proposal, Task, Timings};
@@ -95,6 +95,25 @@ pub fn phase(kind: &str) -> Option<Phase> {
             }
             ph
         }
+        "ask" => p(
+            Task::PdfSummary,
+            "Summarize what's on this page?",
+            Action::AskSummary { text: String::new() },
+            timings(0.0, "none (asks first)"),
+        ),
+        "summary" => p(
+            Task::PdfSummary,
+            "Hebb learning and Rosenblatt's perceptron",
+            Action::Summary {
+                text: "• Hebb rule: start with zero weights; for each training pair set the inputs and output, then add x·y to each weight and y to the bias.\n\
+                       • One pass over the data, with no error-based stopping condition.\n\
+                       • Example: an OR gate with bipolar inputs ends with w1 = 2, w2 = 2, b = 2.\n\
+                       • Rosenblatt's perceptron (1958): a single neuron that weights its inputs, adds a bias and applies a step function to output 0 or 1.\n\
+                       • It is a supervised algorithm for binary classification."
+                    .into(),
+            },
+            timings(940.0, "qwen3:1.7b"),
+        ),
         "banner" => Phase::Banner(Instant::now() + Duration::from_secs(3600)),
         "error" => Phase::Error("Ollama not reachable on 127.0.0.1:11434. Is it running?".into()),
         _ => return None,

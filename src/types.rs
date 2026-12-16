@@ -90,6 +90,10 @@ pub enum Action {
     Form { fields: Vec<FormField> },
     Reply { text: String },
     Copy { text: String },
+    /// "Summarize this page?": asks first; Tab runs the summary on this text.
+    AskSummary { text: String },
+    /// Summary bullets, shown in the tall panel on the right edge.
+    Summary { text: String },
     /// Steps for the task agent; one Approve runs them all.
     Plan { steps: Vec<crate::agent::Step> },
 }

@@ -25,6 +25,14 @@ fn glass() -> Color32 {
 }
 
 const PILL_H: f32 = 40.0;
+/// The island window's normal size (logical px); main.rs creates it this size.
+pub const ISLAND_W: f32 = 680.0;
+pub const ISLAND_H: f32 = 480.0;
+/// The summary panel docked on the right edge (logical px; height is capped to the screen).
+const SIDE_W: f32 = 380.0;
+const SIDE_H: f32 = 640.0;
+/// Width of the small "Summarize this page?" card.
+const ASK_W: f32 = 420.0;
 const TOP_GAP: f32 = 10.0;
 const ANIM: f32 = 0.22;
 
@@ -41,6 +49,10 @@ pub struct App {
     _tray: Option<crate::tray::Tray>,
     /// Which theme the egui style was built for (re-applied when it changes).
     styled_dark: bool,
+    /// The window is currently the tall summary panel on the right edge.
+    docked: bool,
+    /// Last known points-per-pixel scale, to size the window in physical pixels.
+    ppp: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -57,6 +69,8 @@ enum Click {
     PasteField(usize),
     CopyField(usize),
     RunPlan,
+    /// "Summarize this page?" → yes.
+    Summarize,
 }
 
 /// Segoe UI / Consolas from Windows, if present, for a cleaner native look.
@@ -181,6 +195,21 @@ static AVATAR: std::sync::OnceLock<egui::TextureHandle> = std::sync::OnceLock::n
 
 /// Lizi's face (24 px) with a small status dot (green = ready, teal = working,
 /// pink = listening / error). `pulse` makes the dot breathe.
+/// Round ghost button with a drawn × (no glyph: some fonts lack it).
+fn close_button(ui: &mut Ui) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.circle_filled(r.center(), 14.0, pal().frost(30));
+    }
+    let c = r.center();
+    let d = 5.0;
+    let s = Stroke::new(1.6_f32, if resp.hovered() { pal().text } else { pal().muted });
+    p.line_segment([c + vec2(-d, -d), c + vec2(d, d)], s);
+    p.line_segment([c + vec2(-d, d), c + vec2(d, -d)], s);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Close (Esc)")
+}
+
 fn dot(ui: &mut Ui, color: Color32, pulse: bool) {
     let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
     let mut c = color;
@@ -252,6 +281,8 @@ impl App {
             drag_offset: (0, 0),
             _tray: tray,
             styled_dark: pal().dark,
+            docked: false,
+            ppp: 1.0,
         }
     }
 
@@ -259,6 +290,62 @@ impl App {
         self.moving = false;
         self.shared.set(Phase::Idle);
         platform::hide_popup();
+        if self.docked {
+            // Back to the normal island size for the next time it opens.
+            self.docked = false;
+            platform::resize_popup(ISLAND_W, ISLAND_H, self.ppp);
+        }
+    }
+
+    /// Turns the window into the tall panel on the right edge of the screen.
+    fn dock(&mut self, ctx: &egui::Context) {
+        if self.docked {
+            return;
+        }
+        self.docked = true;
+        if !platform::dock_right(SIDE_W, SIDE_H, self.ppp) {
+            // No native placement (non-Windows previews): just resize.
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(SIDE_W, SIDE_H)));
+        }
+    }
+
+    /// The summary panel: a tall card filling the docked window, with a close button.
+    fn side_panel(&mut self, ctx: &egui::Context, p: &Proposal, text: &str) -> bool {
+        let mut close = false;
+        let screen = ctx.screen_rect();
+        let card = screen.shrink(8.0);
+        egui::Area::new(Id::new("side")).fixed_pos(pos2(0.0, 0.0)).show(ctx, |ui| {
+            ui.set_min_size(screen.size());
+            paint_glass(ui, card, 22.0);
+            let inner = card.shrink2(vec2(20.0, 16.0));
+            ui.allocate_new_ui(UiBuilder::new().max_rect(inner), |ui| {
+                ui.set_width(inner.width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Summary").strong().size(16.0));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if close_button(ui).clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                if !p.summary.is_empty() {
+                    ui.add_space(-4.0);
+                    ui.label(RichText::new(&p.summary).color(pal().muted).size(12.5));
+                }
+                ui.add_space(10.0);
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                        let body = line.trim_start_matches(['•', '-', '*']).trim();
+                        ui.horizontal_top(|ui| {
+                            ui.label(RichText::new("•").color(pal().muted).size(14.0));
+                            ui.add(egui::Label::new(RichText::new(body).size(14.0)).wrap());
+                        });
+                        ui.add_space(8.0);
+                    }
+                });
+            });
+        });
+        close
     }
 
     fn execute(&mut self, p: &Proposal, click: Click, ctx: &egui::Context) {
@@ -300,6 +387,32 @@ impl App {
                 false,
             ),
             _ => {}
+        }
+        if let (Action::AskSummary { text }, Click::Summarize) = (&p.action, click) {
+            // Yes: summarize the page that was on screen, then show it in the side panel.
+            let (text, shared, ctx) = (text.clone(), shared.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let t0 = Instant::now();
+                shared.set(Phase::Working { since: t0, label: "Summarizing…" });
+                platform::show_popup();
+                ctx.request_repaint();
+                let llm = crate::llm::Llm::new();
+                let ctx_none = crate::tasks::Ctx { request: None, memory: None };
+                let phase = match crate::tasks::pdf_summary(&llm, &text, &ctx_none) {
+                    Ok((summary, action, model)) => {
+                        let mut q = p.clone();
+                        q.summary = summary;
+                        q.action = action;
+                        q.timings.model = model;
+                        q.timings.model_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                        Phase::Ready(Box::new(q))
+                    }
+                    Err(e) => Phase::Error(crate::llm::friendly(&e)),
+                };
+                shared.set(phase);
+                ctx.request_repaint();
+            });
+            return;
         }
         std::thread::spawn(move || {
             let res = match (&p.action, click) {
@@ -489,6 +602,8 @@ impl App {
                 }
                 ("Auto-fill", Click::AutoFillForm, self.form_fields.iter().any(|f| !f.value.trim().is_empty()))
             }
+            Action::AskSummary { .. } => ("Summarize", Click::Summarize, true),
+            Action::Summary { .. } => ("Close", Click::Cancel, true), // shown in the side panel instead
             Action::Reply { .. } | Action::Copy { .. } => {
                 let rows = if p.task == crate::types::Task::PdfSummary { 5 } else { 2 };
                 box_frame.show(ui, |ui| {
@@ -570,12 +685,38 @@ impl eframe::App for App {
                 self.edit = match &p.action {
                     Action::Command { cmd, .. } => cmd.clone(),
                     Action::Reply { text } | Action::Copy { text } => text.clone(),
-                    Action::Table { .. } | Action::Form { .. } | Action::Plan { .. } => String::new(),
+                    Action::Table { .. } | Action::Form { .. } | Action::Plan { .. } | Action::AskSummary { .. } => String::new(),
+                    Action::Summary { text } => text.clone(),
                 };
                 self.form_fields = match &p.action {
                     Action::Form { fields } => fields.clone(),
                     _ => Vec::new(),
                 };
+            }
+        }
+
+        self.ppp = ctx.pixels_per_point();
+
+        // Something else arrived while the summary panel was docked: back to the island.
+        let is_summary = matches!(&phase, Phase::Ready(p) if matches!(p.action, Action::Summary { .. }));
+        if self.docked && !is_summary {
+            self.docked = false;
+            platform::resize_popup(ISLAND_W, ISLAND_H, self.ppp);
+            if !matches!(phase, Phase::Idle) {
+                platform::show_popup();
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(ISLAND_W, ISLAND_H)));
+        }
+
+        // A finished summary: the tall panel on the right edge (no auto-hide; it's for reading).
+        if let Phase::Ready(p) = &phase {
+            if let Action::Summary { text } = &p.action {
+                let (p, text) = (p.clone(), text.clone());
+                self.dock(ctx);
+                if self.side_panel(ctx, &p, &text) {
+                    self.close();
+                }
+                return;
             }
         }
 
@@ -616,6 +757,7 @@ impl eframe::App for App {
             Phase::Listening(_) => (340.0, 20.0),
             Phase::Notice(..) => (360.0, 20.0),
             Phase::Error(_) => (480.0, 22.0),
+            Phase::Ready(p) if matches!(p.action, Action::AskSummary { .. }) => (ASK_W, 24.0),
             Phase::Ready(_) => (screen.width() - 40.0, 26.0),
         };
         let expanded = matches!(phase, Phase::Ready(_) | Phase::Error(_));

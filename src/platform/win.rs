@@ -33,8 +33,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, PostThreadMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, WM_APP, WM_HOTKEY,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostThreadMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, WM_APP, WM_HOTKEY,
 };
 
 
@@ -412,6 +412,44 @@ pub fn show_popup_quiet() {
         let _ = SetWindowPos(h, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
     }
+}
+
+/// Docks the island window as a tall panel on the right edge of the monitor under
+/// the mouse (size in logical px; height capped to the work area). Takes focus so
+/// Esc closes it.
+pub fn dock_right(w: f32, h: f32, ppp: f32) -> bool {
+    let Some(hw) = find_own() else { return false };
+    unsafe {
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        let mon = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+            return false;
+        }
+        let wa = mi.rcWork;
+        let margin = (12.0 * ppp) as i32;
+        let pw = (w * ppp) as i32;
+        let ph = ((h * ppp) as i32).min(wa.bottom - wa.top - 2 * margin);
+        let (x, y) = (wa.right - pw - margin, wa.top + margin);
+        let _ = SetWindowPos(hw, HWND_TOPMOST, x, y, pw, ph, SWP_SHOWWINDOW);
+        let _ = ShowWindow(hw, SW_SHOWNORMAL);
+        let _ = SetForegroundWindow(hw);
+    }
+    true
+}
+
+/// Sets the island window's size (logical px) without moving or showing it.
+pub fn resize_popup(w: f32, h: f32, ppp: f32) {
+    if let Some(hw) = find_own() {
+        unsafe {
+            let _ = SetWindowPos(hw, HWND_TOPMOST, 0, 0, (w * ppp) as i32, (h * ppp) as i32, SWP_NOMOVE | SWP_NOACTIVATE);
+        }
+    }
+}
+
+pub fn popup_visible() -> bool {
+    find_own().is_some_and(|h| unsafe { IsWindowVisible(h).as_bool() })
 }
 
 pub fn hide_popup() {

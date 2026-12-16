@@ -35,6 +35,13 @@ pub fn move_popup(_x: i32, _y: i32) {}
 pub fn show_popup() {}
 pub fn hide_popup() {}
 pub fn show_popup_quiet() {}
+pub fn dock_right(_w: f32, _h: f32, _ppp: f32) -> bool {
+    false
+}
+pub fn resize_popup(_w: f32, _h: f32, _ppp: f32) {}
+pub fn popup_visible() -> bool {
+    false
+}
 pub fn send_combo(_mods: u32, _vk: u32) {}
 pub fn volume(_action: &str, _level: u32) {}
 pub fn focus_window(_hwnd: isize) {}

@@ -229,7 +229,12 @@ pub fn pdf_summary(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
         return Err(anyhow!("model gave no summary"));
     }
     let summary = if summary.is_empty() { "PDF summary".into() } else { summary };
-    Ok((summary, Action::Copy { text: body }, model))
+    Ok((summary, Action::Summary { text: body }, model))
+}
+
+/// PDF on screen, no table: ask before summarizing (no model call, instant).
+pub fn ask_summary(text: &str) -> Outcome {
+    ("Summarize what's on this page?".into(), Action::AskSummary { text: text.to_string() }, "none (asks first)".into())
 }
 
 pub fn form_fill(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {

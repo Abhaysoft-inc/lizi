@@ -1,6 +1,8 @@
 //! Rule-based task detection: microseconds, no model call.
 
 use crate::types::Task;
+use regex::Regex;
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppHint {
@@ -68,6 +70,37 @@ pub fn app_hint(process: &str, title: &str) -> AppHint {
     } else {
         AppHint::Other
     }
+}
+
+const BROWSERS: &[&str] = &["chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe", "arc.exe"];
+
+/// A PDF open in a browser has the document's title in the tab, not "….pdf". So after
+/// OCR, look at the top of the window for either signal:
+/// - ".pdf" in the address bar (spaces removed, as OCR may split the URL), or
+/// - the PDF viewer's toolbar: a page counter like "10 / 67" plus a zoom like "144%".
+pub fn refine_hint(hint: AppHint, process: &str, ocr: &crate::types::OcrOutput, height: f32) -> AppHint {
+    if hint != AppHint::Other || !BROWSERS.contains(&process) {
+        return hint;
+    }
+    let top = height * 0.18;
+    let band: String = ocr
+        .lines
+        .iter()
+        .filter(|l| l.words.first().is_some_and(|w| w.y + w.h <= top))
+        .map(|l| l.text.to_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if band.replace(' ', "").contains(".pdf") {
+        return AppHint::Pdf;
+    }
+    static PAGE: OnceLock<Regex> = OnceLock::new();
+    static ZOOM: OnceLock<Regex> = OnceLock::new();
+    let page = PAGE.get_or_init(|| Regex::new(r"\b\d{1,4}\s*/\s*\d{1,4}\b").unwrap());
+    let zoom = ZOOM.get_or_init(|| Regex::new(r"\b\d{2,3}\s*%").unwrap());
+    if page.is_match(&band) && zoom.is_match(&band) {
+        return AppHint::Pdf;
+    }
+    hint
 }
 
 pub fn has_error(text: &str) -> bool {
@@ -204,5 +237,30 @@ mod tests {
         assert_eq!(route(AppHint::Other, "x", 50, 20, Some("reply to last message")), Task::Reply);
         assert_eq!(route(AppHint::Other, "error: cannot find module", 50, 20, Some("fix this")), Task::TerminalFix);
         assert_eq!(route(AppHint::Other, "x", 50, 20, Some("what is this page about")), Task::Generic);
+    }
+
+    #[test]
+    fn pdf_in_browser() {
+        use crate::types::{OcrLine, OcrOutput, OcrWord};
+        let line = |t: &str, y: f32| OcrLine {
+            text: t.into(),
+            words: t.split(' ').map(|w| OcrWord { text: w.into(), x: 200.0, y, w: 100.0, h: 16.0 }).collect(),
+        };
+        let ocr = |ls: Vec<OcrLine>| OcrOutput { lines: ls };
+        // Address bar, URL split by OCR.
+        let a = ocr(vec![line("C:/Users/Abhay/Desktop/NNFS%20Question%20Bank%20(2) .pdf", 70.0), line("Hebb rule", 400.0)]);
+        assert_eq!(refine_hint(AppHint::Other, "chrome.exe", &a, 1000.0), AppHint::Pdf);
+        // No URL readable, but the viewer toolbar is.
+        let b = ocr(vec![line("BEE056 Question Bank 10 / 67 - 144% +", 140.0)]);
+        assert_eq!(refine_hint(AppHint::Other, "msedge.exe", &b, 1000.0), AppHint::Pdf);
+        // ".pdf" only in the page body (a link in an article): not a PDF viewer.
+        let c = ocr(vec![line("Download the report.pdf here", 600.0)]);
+        assert_eq!(refine_hint(AppHint::Other, "chrome.exe", &c, 1000.0), AppHint::Other);
+        // URL escapes like BEE056%20 are not a zoom level.
+        let d = ocr(vec![line("NNFS%20BEE056%20notes 1 / 2", 70.0)]);
+        assert_eq!(refine_hint(AppHint::Other, "chrome.exe", &d, 1000.0), AppHint::Other);
+        // Not a browser, or already classified: unchanged.
+        assert_eq!(refine_hint(AppHint::Other, "notepad.exe", &a, 1000.0), AppHint::Other);
+        assert_eq!(refine_hint(AppHint::Chat, "chrome.exe", &a, 1000.0), AppHint::Chat);
     }
 }
