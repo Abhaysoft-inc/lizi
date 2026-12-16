@@ -2526,6 +2526,7 @@ dependencies = [
  "tray-icon",
  "windows 0.58.0",
  "winresource",
+ "zip",
 ]
 
 [[package]]

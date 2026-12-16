@@ -151,5 +151,15 @@ pub fn whisper_dir() -> Option<std::path::PathBuf> {
             candidates.push(dir.join("..").join("..").join("whisper")); // target/release -> project
         }
     }
+    candidates.push(bundled_whisper_dir());
     candidates.into_iter().find(|p| p.is_dir())
+}
+
+/// Cache directory where a standalone Lizi.exe extracts bundled whisper files.
+pub fn bundled_whisper_dir() -> std::path::PathBuf {
+    let base = std::env::var("LOCALAPPDATA")
+        .or_else(|_| std::env::var("APPDATA"))
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    base.join("Lizi").join("whisper")
 }

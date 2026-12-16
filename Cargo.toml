@@ -16,6 +16,7 @@ chrono = "0.4"
 rusqlite = { version = "0.32", features = ["bundled"] }
 arboard = "3"
 rust_xlsxwriter = "0.79"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 eframe = "0.29"
 # No TLS at all: the app can only speak plain HTTP to Ollama on 127.0.0.1.

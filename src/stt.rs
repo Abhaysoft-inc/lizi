@@ -88,14 +88,59 @@ fn find_file(dir: &std::path::Path, pred: impl Fn(&str) -> bool) -> Option<std::
     None
 }
 
+fn extract_zip_from_reader<R: std::io::Read + std::io::Seek>(reader: R, dest: &std::path::Path) -> Result<bool> {
+    let Ok(mut archive) = zip::ZipArchive::new(reader) else {
+        return Ok(false);
+    };
+    if archive.is_empty() {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(dest)?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let Some(rel) = entry.enclosed_name() else { continue };
+        let out_path = dest.join(rel);
+        if entry.is_dir() {
+            std::fs::create_dir_all(&out_path)?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut out = std::fs::File::create(&out_path)?;
+            std::io::copy(&mut entry, &mut out)?;
+        }
+    }
+    Ok(true)
+}
+
+fn ensure_bundled_whisper() -> Option<std::path::PathBuf> {
+    let dest = config::bundled_whisper_dir();
+    if find_file(&dest, |n| n == "whisper-server.exe" || n == "whisper-server").is_some()
+        && find_file(&dest, |n| n.starts_with("ggml-") && n.ends_with(".bin")).is_some()
+    {
+        return Some(dest);
+    }
+    let exe = std::env::current_exe().ok()?;
+    let file = std::fs::File::open(exe).ok()?;
+    match extract_zip_from_reader(file, &dest) {
+        Ok(true) => Some(dest),
+        _ => None,
+    }
+}
+
 /// Starts whisper-server (hidden, localhost only) if a `whisper` folder with
-/// whisper-server.exe and a ggml-*.bin model is found. Returns a status line.
+/// whisper-server.exe and a ggml-*.bin model is found (or bundled in the exe).
 pub fn start_server_if_available() -> Option<String> {
     // Only start our own server when the address points at this computer.
     if !config::is_local(&config::whisper_url()) {
         return None;
     }
-    let dir = config::whisper_dir()?;
+    let dir = config::whisper_dir()
+        .filter(|d| {
+            find_file(d, |n| n == "whisper-server.exe" || n == "whisper-server").is_some()
+                && find_file(d, |n| n.starts_with("ggml-") && n.ends_with(".bin")).is_some()
+        })
+        .or_else(ensure_bundled_whisper)?;
     let exe = find_file(&dir, |n| n == "whisper-server.exe" || n == "whisper-server")?;
     let model = find_file(&dir, |n| n.starts_with("ggml-") && n.ends_with(".bin"))?;
     let model = std::path::absolute(&model).unwrap_or(model);
@@ -138,7 +183,7 @@ pub fn stop_server() {
 
 #[cfg(test)]
 mod tests {
-    use super::clean;
+    use super::*;
 
     #[test]
     fn cleans_markers() {
@@ -146,5 +191,24 @@ mod tests {
         assert_eq!(clean(" Thank you."), "");
         assert_eq!(clean(" (music) reply saying I'll be late "), "reply saying I'll be late");
         assert_eq!(clean("is table ko excel mein daal do"), "is table ko excel mein daal do");
+    }
+
+    #[test]
+    fn extracts_zip_with_exe_prefix() {
+        let mut buf = b"MZ_FAKE_EXE_HEADER_BYTES".to_vec();
+        {
+            let mut cur = std::io::Cursor::new(&mut buf);
+            cur.set_position(24);
+            let mut zw = zip::ZipWriter::new(cur);
+            zw.start_file("whisper-server.exe", zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut zw, b"fake-exe").unwrap();
+            zw.finish().unwrap();
+        }
+        let dir = std::env::temp_dir().join(format!("lizi-sfx-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ok = extract_zip_from_reader(std::io::Cursor::new(buf), &dir).unwrap();
+        assert!(ok);
+        assert_eq!(std::fs::read(dir.join("whisper-server.exe")).unwrap(), b"fake-exe");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
