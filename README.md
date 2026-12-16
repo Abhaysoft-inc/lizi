@@ -64,8 +64,26 @@ Built in Rust for the Kaya hackathon (PS4: *A private AI helper that sees your s
 You need **Rust** (with Visual Studio Build Tools → "Desktop development with C++") and **[Ollama](https://ollama.com)**.
 
 1. Double-click **`setup.bat`** once. It pulls the models, downloads whisper.cpp and the speech model into `whisper\`, and builds the app.
-2. Double-click **`run.bat`**. Lizi starts in the tray (the little black island with two eyes, under **^**).
+2. Double-click **`run.bat`**. The first time, the **setup wizard** opens (see below). After that Lizi starts in the tray (the little black island with two eyes, under **^**).
 3. Wait about 10 s for the models to load, then press **Ctrl+Shift+Space** in any app.
+
+### Setup wizard
+
+On first launch Lizi asks everything it needs:
+
+| Step | What you choose |
+|---|---|
+| AI engine | **Ollama**, **LM Studio**, **llama.cpp server**, or any **OpenAI-compatible** server, plus its address (host:port), with a *Test connection* button |
+| Models | It detects your GPU and recommends models. Pick the main model, an optional vision model and an optional memory-search model from what's on the server; for Ollama, missing models download in one click |
+| Voice | On/off, the whisper.cpp server address, language |
+| Shortcuts | Press the keys you want |
+| Preferences | Memory, Tasks, Explain before replying, theme (Night or Day) |
+
+Everything can be changed later in the Dashboard (Models, Voice, Shortcuts, Appearance). **Run setup again** is on the Overview page.
+
+Addresses must be plain `http://`. Lizi has no TLS on purpose, so it can't reach cloud APIs. If you point it at another machine on your network, the wizard warns you that screen text would go there.
+
+![Setup wizard](docs/onboarding.png)
 
 | Keys | Does |
 |---|---|
@@ -117,6 +135,7 @@ Settings are saved to `%APPDATA%\Lizi\settings.json` and applied live, with no r
 
 ```powershell
 $env:LIZI_TEXT_MODEL="qwen3-vl:4b-instruct"   # smarter, ~1.7 s on a 3050
+$env:LIZI_LLM_URL="http://127.0.0.1:1234/v1"  # override the engine address
 $env:LIZI_GLASS_ALPHA="170"                   # more see-through island
 $env:LIZI_DEMO="reply"                        # preview the UI without a model:
                                               # command, table, reply, voice, task, notice, listening, working, banner, error
@@ -134,7 +153,8 @@ src/
   table.rs       OCR word boxes → table rows (no model)
   agent.rs       task agent: safe tools, plan parsing, path checks, execution
   memory.rs      local memory: SQLite FTS5 + embeddings, recall and remember
-  llm.rs         Ollama client (localhost, JSON mode)
+  llm.rs         AI engine client: Ollama or OpenAI-compatible (chat, models, embeddings, pull)
+  onboarding.rs  first-run setup wizard (lizi.exe --onboarding)
   stt.rs         whisper.cpp client and auto-start
   audio.rs       microphone → 16 kHz WAV
   safety.rs      blocked terminal commands

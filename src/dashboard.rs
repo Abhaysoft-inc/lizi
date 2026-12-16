@@ -89,6 +89,15 @@ pub struct Dashboard {
     styled_dark: bool,
 }
 
+fn check_host(host: &str, port: u16) -> bool {
+    use std::net::ToSocketAddrs;
+    format!("{host}:{port}")
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut a| a.next())
+        .map_or(false, |a| TcpStream::connect_timeout(&a, Duration::from_millis(300)).is_ok())
+}
+
 fn check_port(port: u16) -> bool {
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
@@ -97,31 +106,17 @@ fn check_port(port: u16) -> bool {
 /// Background poller: Ollama models + whisper port, every 3 s.
 fn spawn_status_poller(status: Arc<Mutex<Status>>, ctx: egui::Context) {
     std::thread::spawn(move || {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_millis(1500))
-            .no_proxy()
-            .build()
-            .expect("http client");
         loop {
-            let tags: Option<serde_json::Value> = client
-                .get(format!("{}/api/tags", config::OLLAMA_URL))
-                .send()
-                .ok()
-                .and_then(|r| r.json().ok());
-            let mut models: Vec<String> = tags
-                .as_ref()
-                .and_then(|v| v["models"].as_array().cloned())
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|m| m["name"].as_str().map(String::from))
-                .collect();
-            models.sort();
+            let st = settings::get();
+            let models = crate::llm::list_models(&st.engine, &config::llm_url(), 1500);
+            let (wh, wp) = config::host_port(&config::whisper_url(), 8178);
+            let whisper_up = if config::is_local(&config::whisper_url()) { check_port(wp) } else { check_host(&wh, wp) };
             {
                 let mut s = status.lock().unwrap();
-                s.ollama = Some(tags.is_some());
-                s.whisper = Some(check_port(config::WHISPER_PORT));
-                if tags.is_some() {
-                    s.models = models;
+                s.ollama = Some(models.is_ok());
+                s.whisper = Some(whisper_up);
+                if let Ok(m) = models {
+                    s.models = m;
                 }
             }
             ctx.request_repaint();
@@ -171,7 +166,7 @@ fn percentile(mut v: Vec<f64>, p: f64) -> f64 {
     v[((v.len() - 1) as f64 * p).round() as usize]
 }
 
-fn style(ctx: &egui::Context) {
+pub(crate) fn style(ctx: &egui::Context) {
     crate::fonts::install(ctx);
     let mut v = if pal().dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     v.panel_fill = pal().bg;
@@ -195,7 +190,7 @@ fn style(ctx: &egui::Context) {
     });
 }
 
-fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(crate) fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::none()
         .fill(pal().card)
         .rounding(Rounding::same(16.0))
@@ -207,7 +202,7 @@ fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner
 }
 
-fn section(ui: &mut Ui, title: &str, sub: &str) {
+pub(crate) fn section(ui: &mut Ui, title: &str, sub: &str) {
     ui.label(RichText::new(title).size(16.0).strong());
     if !sub.is_empty() {
         ui.label(RichText::new(sub).color(pal().muted).size(13.0));
@@ -242,7 +237,7 @@ fn stat(ui: &mut Ui, value: String, label: &str, color: Color32) {
 }
 
 /// iOS-style switch. Returns true when flipped.
-fn switch(ui: &mut Ui, on: &mut bool) -> bool {
+pub(crate) fn switch(ui: &mut Ui, on: &mut bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
     if resp.clicked() {
         *on = !*on;
@@ -257,7 +252,7 @@ fn switch(ui: &mut Ui, on: &mut bool) -> bool {
 }
 
 /// A labelled switch row. Returns true when flipped.
-fn switch_row(ui: &mut Ui, on: &mut bool, title: &str, sub: &str) -> bool {
+pub(crate) fn switch_row(ui: &mut Ui, on: &mut bool, title: &str, sub: &str) -> bool {
     let mut flipped = false;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
@@ -271,7 +266,7 @@ fn switch_row(ui: &mut Ui, on: &mut bool, title: &str, sub: &str) -> bool {
     flipped
 }
 
-fn primary(ui: &mut Ui, text: &str) -> bool {
+pub(crate) fn primary(ui: &mut Ui, text: &str) -> bool {
     ui.add(
         egui::Button::new(RichText::new(text).color(pal().on_primary).strong())
             .fill(pal().primary)
@@ -294,7 +289,7 @@ fn model_combo(ui: &mut Ui, id: &str, value: &mut String, models: &[String], all
         }
     });
     if !value.is_empty() && !models.is_empty() && !models.contains(value) {
-        ui.label(RichText::new(format!("⚠ '{value}' is not pulled. Run: ollama pull {value}")).color(pal().amber).size(12.5));
+        ui.label(RichText::new(format!("'{value}' is not downloaded. Run: ollama pull {value}")).color(pal().amber).size(12.5));
     }
 }
 
@@ -523,9 +518,17 @@ impl Dashboard {
         ui.add_space(6.0);
 
         self.features(ui);
+        ui.horizontal(|ui| {
+            if ui.button("Run setup again").clicked() {
+                if let Ok(exe) = std::env::current_exe() {
+                    let _ = std::process::Command::new(exe).arg("--onboarding").spawn();
+                }
+            }
+            ui.label(RichText::new("Walks through engine, models, voice and shortcuts again.").color(pal().muted).size(12.5));
+        });
         ui.columns(3, |c| {
-            status_pill(&mut c[0], "Ollama", st.ollama, &format!("{} models installed", st.models.len()));
-            status_pill(&mut c[1], "Whisper (voice)", st.whisper, &format!("127.0.0.1:{}", config::WHISPER_PORT));
+            status_pill(&mut c[0], config::engine_name(&self.saved.engine), st.ollama, &format!("{} models · {}", st.models.len(), config::llm_url()));
+            status_pill(&mut c[1], "Whisper (voice)", st.whisper, &config::whisper_url());
             status_pill(&mut c[2], "Lizi", Some(platform::own_hwnd().is_some()), "tray app with shortcuts");
         });
 
@@ -702,7 +705,25 @@ impl Dashboard {
     fn models(&mut self, ui: &mut Ui) {
         let models = self.status.lock().unwrap().models.clone();
         ui.heading("Models");
-        ui.label(RichText::new("All models run in Ollama on this laptop. On a 6 GB GPU, keep them small.").color(pal().muted));
+        ui.label(RichText::new("Models run in your local AI engine. On a 6 GB GPU, keep them small.").color(pal().muted));
+        card(ui, |ui| {
+            section(ui, "AI engine", "Which app runs your models, and where (host:port).");
+            ui.horizontal(|ui| {
+                for (key, name, default_url) in config::ENGINES {
+                    if ui.selectable_label(self.edit.engine == *key, *name).clicked() && self.edit.engine != *key {
+                        self.edit.engine = key.to_string();
+                        self.edit.llm_url = default_url.to_string();
+                    }
+                }
+            });
+            ui.add(egui::TextEdit::singleline(&mut self.edit.llm_url).desired_width(340.0).font(egui::TextStyle::Monospace));
+            if let Some(p) = config::url_problem(&self.edit.llm_url) {
+                ui.label(RichText::new(p.to_string()).color(pal().amber).size(12.5));
+            }
+            if self.edit.engine != self.saved.engine || self.edit.llm_url != self.saved.llm_url {
+                ui.label(RichText::new("Save & apply, then the model lists below refresh from the new engine.").color(pal().muted).size(12.5));
+            }
+        });
         card(ui, |ui| {
             section(ui, "Text model", "Terminal fixes, replies and suggestions. Fastest on your RTX 3050: qwen3:1.7b (≈1.0 s).");
             model_combo(ui, "text", &mut self.edit.text_model, &models, false);
@@ -723,7 +744,14 @@ impl Dashboard {
         let whisper = self.status.lock().unwrap().whisper;
         ui.heading("Voice");
         ui.label(RichText::new("Speech-to-text runs in whisper.cpp on this laptop. Audio is never saved.").color(pal().muted));
-        status_pill(ui, "Whisper server", whisper, "Started automatically from the drishti-rs\\whisper folder (run setup.bat once).");
+        status_pill(ui, "Whisper server", whisper, "Started automatically from the whisper folder when the address is local (run setup.bat once).");
+        card(ui, |ui| {
+            section(ui, "Speech server address", "whisper.cpp server (host:port). Restart Lizi after changing it.");
+            ui.add(egui::TextEdit::singleline(&mut self.edit.whisper_url).desired_width(300.0).font(egui::TextStyle::Monospace));
+            if let Some(p) = config::url_problem(&self.edit.whisper_url) {
+                ui.label(RichText::new(p.to_string()).color(pal().amber).size(12.5));
+            }
+        });
         card(ui, |ui| {
             section(ui, "Language", "Auto handles English, Hindi and Hinglish. A fixed language is slightly faster.");
             egui::ComboBox::from_id_salt("lang").width(200.0).selected_text(match self.edit.whisper_lang.as_str() {
@@ -844,7 +872,7 @@ impl Dashboard {
             section(ui, "Prove it in the demo", "");
             for line in [
                 "Turn on airplane mode and run all tasks: they still work.",
-                "Resource Monitor → Network: lizi.exe and ollama.exe send nothing outside.",
+                "Resource Monitor > Network: lizi.exe and ollama.exe send nothing outside.",
                 "netstat -ano | findstr 11434 shows Ollama on 127.0.0.1 only.",
             ] {
                 ui.label(format!("•  {line}"));

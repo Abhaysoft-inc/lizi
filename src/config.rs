@@ -3,6 +3,7 @@
 
 pub const WINDOW_TITLE: &str = "Lizi Helper";
 pub const DASHBOARD_TITLE: &str = "Lizi Dashboard";
+pub const SETUP_TITLE: &str = "Lizi Setup";
 use crate::settings;
 
 /// Current shortcut labels (from settings).
@@ -13,8 +14,48 @@ pub fn voice_hotkey() -> String {
     settings::get().voice_hotkey
 }
 
-/// Ollama must be bound to localhost (set OLLAMA_HOST=127.0.0.1).
-pub const OLLAMA_URL: &str = "http://127.0.0.1:11434";
+/// AI engine kinds offered in setup, with their usual local address.
+pub const ENGINES: &[(&str, &str, &str)] = &[
+    ("ollama", "Ollama", "http://127.0.0.1:11434"),
+    ("lmstudio", "LM Studio", "http://127.0.0.1:1234/v1"),
+    ("llamacpp", "llama.cpp server", "http://127.0.0.1:8080/v1"),
+    ("openai", "Other (OpenAI-compatible)", "http://127.0.0.1:8000/v1"),
+];
+
+pub fn engine_name(engine: &str) -> &'static str {
+    ENGINES.iter().find(|e| e.0 == engine).map(|e| e.1).unwrap_or("Ollama")
+}
+
+/// Ollama speaks its own API; everything else uses the OpenAI-compatible one.
+pub fn is_ollama() -> bool {
+    settings::get().engine == "ollama"
+}
+
+/// Base address of the AI engine (no trailing slash).
+pub fn llm_url() -> String {
+    env_or("LIZI_LLM_URL", settings::get().llm_url).trim_end_matches('/').to_string()
+}
+
+/// True if the address points at this computer.
+pub fn is_local(url: &str) -> bool {
+    let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':']).next().unwrap_or("");
+    matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+}
+
+/// Problems with an engine / whisper address, if any (shown in setup and the Dashboard).
+pub fn url_problem(url: &str) -> Option<String> {
+    let u = url.trim();
+    if u.starts_with("https://") {
+        return Some("https isn't supported: Lizi has no TLS on purpose, so it can't reach cloud servers. Use a local http:// address.".into());
+    }
+    if !u.starts_with("http://") {
+        return Some("Address must start with http://".into());
+    }
+    if !is_local(u) {
+        return Some("This is not this computer: screen text would be sent to that machine on your network.".into());
+    }
+    None
+}
 
 /// Hard timeout for one model call.
 pub const LLM_TIMEOUT_SECS: u64 = 8;
@@ -58,9 +99,24 @@ pub fn vision_model() -> String {
 
 // ---------- speech-to-text (whisper.cpp server, local) ----------
 
-/// whisper-server must listen on localhost only.
-pub const WHISPER_URL: &str = "http://127.0.0.1:8178/inference";
-pub const WHISPER_PORT: u16 = 8178;
+/// whisper.cpp server base address (no trailing slash).
+pub fn whisper_url() -> String {
+    env_or("LIZI_WHISPER_URL", settings::get().whisper_url).trim_end_matches('/').to_string()
+}
+
+/// Host and port of an http://host:port/... address.
+pub fn host_port(url: &str, default_port: u16) -> (String, u16) {
+    let rest = url.split("://").nth(1).unwrap_or(url);
+    let hp = rest.split('/').next().unwrap_or("");
+    match hp.rsplit_once(':') {
+        Some((h, p)) => (h.to_string(), p.parse().unwrap_or(default_port)),
+        None => (hp.to_string(), default_port),
+    }
+}
+
+pub fn whisper_port() -> u16 {
+    host_port(&whisper_url(), 8178).1
+}
 /// Stop recording after this long no matter what.
 pub fn voice_max_secs() -> f32 {
     settings::get().voice_max_secs

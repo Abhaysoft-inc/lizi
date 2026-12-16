@@ -4,7 +4,6 @@
 //! embeddings, brute-force cosine), fused with reciprocal-rank fusion.
 //! Writes happen on a background thread so they never slow down a reply.
 
-use crate::config;
 use crate::settings;
 use anyhow::Result;
 use regex::Regex;
@@ -13,7 +12,6 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
 
 pub const MAX_ITEMS: i64 = 5000;
 const MAX_TEXT: usize = 700;
@@ -134,20 +132,7 @@ fn embed(text: &str, query: bool, timeout_ms: u64) -> Option<Vec<f32>> {
     }
     // nomic-embed-text expects task prefixes; harmless for other models.
     let prefix = if query { "search_query: " } else { "search_document: " };
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_millis(timeout_ms))
-        .no_proxy()
-        .build()
-        .ok()?;
-    let v: serde_json::Value = client
-        .post(format!("{}/api/embed", config::OLLAMA_URL))
-        .json(&serde_json::json!({ "model": model, "input": format!("{prefix}{text}"), "keep_alive": -1 }))
-        .send()
-        .ok()?
-        .json()
-        .ok()?;
-    let e: Vec<f32> = v["embeddings"][0].as_array()?.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect();
-    (!e.is_empty()).then(|| normalize(e))
+    crate::llm::embed(&model, &format!("{prefix}{text}"), timeout_ms).map(normalize)
 }
 
 /// Loads the embedding model into memory so the first recall is fast.

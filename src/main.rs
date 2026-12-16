@@ -15,6 +15,7 @@ mod icons;
 mod llm;
 mod memory;
 mod metrics;
+mod onboarding;
 mod pipeline;
 mod platform;
 mod prompts;
@@ -41,10 +42,21 @@ fn main() -> eframe::Result<()> {
     if std::env::args().any(|a| a == "--dashboard") {
         return dashboard::run();
     }
+    // `lizi.exe --onboarding`: the setup wizard.
+    if std::env::args().any(|a| a == "--onboarding") {
+        return onboarding::run();
+    }
     // Only one tray app at a time: a second launch just opens the Dashboard.
     if platform::own_hwnd().is_some() {
         platform::open_dashboard();
         return Ok(());
+    }
+    // First run: show the setup wizard (its own window/process) and wait for it.
+    if !settings::get().onboarded {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).arg("--onboarding").status();
+        }
+        settings::reload();
     }
 
     // Local speech-to-text server, if a `whisper` folder is set up (see README → Voice).

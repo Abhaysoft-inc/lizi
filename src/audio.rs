@@ -77,7 +77,7 @@ impl Recorder {
         let host = cpal::default_host();
         let device = host
             .default_input_device()
-            .ok_or_else(|| anyhow!("no microphone found (Settings → Privacy → Microphone)"))?;
+            .ok_or_else(|| anyhow!("no microphone found (Settings > Privacy > Microphone)"))?;
         let cfg = device.default_input_config()?;
         let sr = cfg.sample_rate().0;
         let ch = cfg.channels() as usize;

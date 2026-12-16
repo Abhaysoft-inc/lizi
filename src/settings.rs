@@ -9,6 +9,15 @@ use std::sync::{OnceLock, RwLock};
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
+    /// Set when the first-run setup wizard has been completed.
+    pub onboarded: bool,
+    /// AI engine: "ollama", "lmstudio", "llamacpp" or "openai" (any OpenAI-compatible server).
+    pub engine: String,
+    /// Base address of the AI engine, e.g. http://127.0.0.1:11434 (Ollama) or
+    /// http://127.0.0.1:1234/v1 (LM Studio). Plain http only: Lizi has no TLS, so no cloud.
+    pub llm_url: String,
+    /// whisper.cpp server for voice, e.g. http://127.0.0.1:8178
+    pub whisper_url: String,
     /// Read the screen and act.
     pub act_hotkey: String,
     /// Start / stop voice.
@@ -44,6 +53,10 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            onboarded: false,
+            engine: "ollama".into(),
+            llm_url: "http://127.0.0.1:11434".into(),
+            whisper_url: "http://127.0.0.1:8178".into(),
             act_hotkey: "Ctrl+Shift+Space".into(),
             voice_hotkey: "Ctrl+Alt+Space".into(),
             text_model: "qwen3:1.7b".into(),
