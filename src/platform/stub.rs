@@ -1,0 +1,38 @@
+use crate::types::{Captured, HotkeyEvent, OcrOutput};
+use anyhow::{bail, Result};
+
+pub fn init_dpi() {}
+pub fn init_thread() {}
+pub fn capture_foreground() -> Result<Captured> {
+    bail!("screen capture is only implemented on Windows")
+}
+pub fn ocr(_bgra: &[u8], _w: u32, _h: u32) -> Result<OcrOutput> {
+    bail!("OCR is only implemented on Windows")
+}
+pub fn hotkey_loop(_on_event: impl FnMut(HotkeyEvent)) -> Result<()> {
+    bail!("global hotkey is only implemented on Windows")
+}
+pub fn post_voice_stop() {}
+pub fn post_reload_hotkeys() {}
+pub fn hotkey_available(combo: &str) -> bool {
+    crate::hotkey::parse(combo).is_some()
+}
+pub fn open_dashboard() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).arg("--dashboard").spawn();
+    }
+}
+pub fn own_hwnd() -> Option<isize> {
+    None
+}
+pub fn show_popup() {}
+pub fn hide_popup() {}
+pub fn focus_window(_hwnd: isize) {}
+pub fn send_ctrl_v() {}
+pub fn send_enter() {}
+pub fn spawn_console(_cmd: &str, _shell: &str) -> Result<()> {
+    bail!("only implemented on Windows")
+}
+pub fn open_file(_path: &std::path::Path) -> Result<()> {
+    bail!("only implemented on Windows")
+}

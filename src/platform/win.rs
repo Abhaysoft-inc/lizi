@@ -1,0 +1,433 @@
+//! Windows implementation, using only built-in OS features:
+//! RegisterHotKey, GDI BitBlt capture, Windows.Media.Ocr, SendInput.
+
+use crate::config;
+use crate::types::{Captured, HotkeyEvent, OcrLine, OcrOutput, OcrWord};
+use std::sync::atomic::{AtomicU32, Ordering};
+use anyhow::{anyhow, bail, Result};
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::mem::size_of;
+use std::os::windows::process::CommandExt;
+
+use windows::core::{HSTRING, PCWSTR, PWSTR};
+use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
+use windows::Media::Ocr::OcrEngine;
+use windows::Storage::Streams::DataWriter;
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+use windows::Win32::Graphics::Gdi::{
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+    GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER,
+    BI_RGB, DIB_RGB_COLORS, MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
+use windows::Win32::UI::HiDpi::{
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+    KEYEVENTF_KEYUP, MOD_NOREPEAT, VIRTUAL_KEY, VK_CONTROL, VK_RETURN,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, PostThreadMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    HWND_TOPMOST, MSG, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, WM_APP, WM_HOTKEY,
+};
+
+const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+
+fn hwnd(v: isize) -> HWND {
+    HWND(v as *mut c_void)
+}
+
+/// Physical-pixel coordinates everywhere, so captures line up on scaled displays.
+pub fn init_dpi() {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
+
+/// WinRT (OCR) needs the calling thread initialised.
+pub fn init_thread() {
+    unsafe {
+        let _ = RoInitialize(RO_INIT_MULTITHREADED);
+    }
+}
+
+fn process_name(pid: u32) -> Result<String> {
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
+        let mut buf = [0u16; 1024];
+        let mut size = buf.len() as u32;
+        let r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size);
+        let _ = CloseHandle(h);
+        r?;
+        let full = String::from_utf16_lossy(&buf[..size as usize]);
+        Ok(full.rsplit('\\').next().unwrap_or("").to_lowercase())
+    }
+}
+
+/// Captures the foreground window (pixels + title + exe name).
+pub fn capture_foreground() -> Result<Captured> {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            bail!("no foreground window");
+        }
+
+        let mut tbuf = [0u16; 512];
+        let n = GetWindowTextW(fg, &mut tbuf).max(0) as usize;
+        let title = String::from_utf16_lossy(&tbuf[..n]);
+
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(fg, Some(&mut pid as *mut u32));
+        let process = process_name(pid).unwrap_or_default();
+
+        // Visible bounds without the invisible resize border.
+        let mut r = RECT::default();
+        if DwmGetWindowAttribute(
+            fg,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            &mut r as *mut RECT as *mut c_void,
+            size_of::<RECT>() as u32,
+        )
+        .is_err()
+        {
+            GetWindowRect(fg, &mut r)?;
+        }
+        let w = (r.right - r.left).max(1);
+        let h = (r.bottom - r.top).max(1);
+
+        let screen = GetDC(HWND::default());
+        let mem = CreateCompatibleDC(screen);
+        let bmp = CreateCompatibleBitmap(screen, w, h);
+        let old = SelectObject(mem, bmp);
+        let blt = BitBlt(mem, 0, 0, w, h, screen, r.left, r.top, SRCCOPY);
+
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h, // top-down rows
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let got = GetDIBits(
+            mem,
+            bmp,
+            0,
+            h as u32,
+            Some(px.as_mut_ptr() as *mut c_void),
+            &mut bmi,
+            DIB_RGB_COLORS,
+        );
+
+        SelectObject(mem, old);
+        let _ = DeleteObject(bmp);
+        let _ = DeleteDC(mem);
+        ReleaseDC(HWND::default(), screen);
+
+        blt?;
+        if got == 0 {
+            bail!("GetDIBits failed");
+        }
+        for p in px.chunks_exact_mut(4) {
+            p[3] = 255;
+        }
+
+        Ok(Captured {
+            hwnd: fg.0 as isize,
+            title,
+            process,
+            width: w as u32,
+            height: h as u32,
+            bgra: px,
+        })
+    }
+}
+
+thread_local! {
+    static ENGINE: RefCell<Option<OcrEngine>> = const { RefCell::new(None) };
+}
+
+fn engine() -> Result<OcrEngine> {
+    ENGINE.with(|e| {
+        if let Some(en) = e.borrow().as_ref() {
+            return Ok(en.clone());
+        }
+        let en = OcrEngine::TryCreateFromUserProfileLanguages().map_err(|_| {
+            anyhow!("Windows OCR unavailable: add an English language pack in Settings → Language")
+        })?;
+        *e.borrow_mut() = Some(en.clone());
+        Ok(en)
+    })
+}
+
+/// Windows built-in OCR. Fully offline.
+pub fn ocr(bgra: &[u8], w: u32, h: u32) -> Result<OcrOutput> {
+    let engine = engine()?;
+    let max = OcrEngine::MaxImageDimension().unwrap_or(2600);
+
+    // Downscale only if the window is bigger than the OCR engine accepts.
+    let (data, w, h, scale) = if w > max || h > max {
+        let s = max as f32 / w.max(h) as f32;
+        let (nw, nh) = (((w as f32) * s) as u32, ((h as f32) * s) as u32);
+        let img = image::RgbaImage::from_raw(w, h, bgra.to_vec())
+            .ok_or_else(|| anyhow!("bad image buffer"))?;
+        let small = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
+        (small.into_raw(), nw, nh, 1.0 / s)
+    } else {
+        (bgra.to_vec(), w, h, 1.0)
+    };
+
+    let writer = DataWriter::new()?;
+    writer.WriteBytes(&data)?;
+    let buffer = writer.DetachBuffer()?;
+    let bitmap = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
+        &buffer,
+        BitmapPixelFormat::Bgra8,
+        w as i32,
+        h as i32,
+        BitmapAlphaMode::Premultiplied,
+    )?;
+    let result = engine.RecognizeAsync(&bitmap)?.get()?;
+
+    let mut out = OcrOutput::default();
+    for line in result.Lines()? {
+        let mut words = vec![];
+        for wd in line.Words()? {
+            let r = wd.BoundingRect()?;
+            words.push(OcrWord {
+                text: wd.Text()?.to_string_lossy(),
+                x: r.X * scale,
+                y: r.Y * scale,
+                w: r.Width * scale,
+                h: r.Height * scale,
+            });
+        }
+        out.lines.push(OcrLine { text: line.Text()?.to_string_lossy(), words });
+    }
+    Ok(out)
+}
+
+static HOTKEY_THREAD: AtomicU32 = AtomicU32::new(0);
+const WM_VOICE_STOP: u32 = WM_APP + 1;
+const WM_RELOAD_HOTKEYS: u32 = WM_APP + 2;
+
+/// (Re)registers both shortcuts from settings. Returns problems, if any.
+fn register_hotkeys() -> Vec<String> {
+    let s = crate::settings::get();
+    let mut errs = vec![];
+    for (id, combo) in [(1, s.act_hotkey), (2, s.voice_hotkey)] {
+        unsafe {
+            let _ = UnregisterHotKey(HWND::default(), id);
+        }
+        let Some((mods, vk)) = crate::hotkey::parse(&combo) else {
+            errs.push(format!("invalid shortcut '{combo}'"));
+            continue;
+        };
+        let r = unsafe {
+            RegisterHotKey(HWND::default(), id, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, vk)
+        };
+        if let Err(e) = r {
+            errs.push(format!("{combo} is used by another app ({e})"));
+        }
+    }
+    errs
+}
+
+/// True if the shortcut is free right now (used by the Dashboard before saving).
+pub fn hotkey_available(combo: &str) -> bool {
+    let Some((mods, vk)) = crate::hotkey::parse(combo) else { return false };
+    unsafe {
+        let ok = RegisterHotKey(HWND::default(), 0xBEEF, HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT, vk).is_ok();
+        if ok {
+            let _ = UnregisterHotKey(HWND::default(), 0xBEEF);
+        }
+        ok
+    }
+}
+
+/// Blocks forever. Act / Voice shortcuts → events; `post_voice_stop()` → VoiceStop;
+/// `post_reload_hotkeys()` → re-register from settings.
+pub fn hotkey_loop(mut on_event: impl FnMut(HotkeyEvent)) -> Result<()> {
+    unsafe {
+        HOTKEY_THREAD.store(GetCurrentThreadId(), Ordering::SeqCst);
+    }
+    let errs = register_hotkeys();
+    if !errs.is_empty() {
+        eprintln!("hotkeys: {}", errs.join("; "));
+        if errs.len() == 2 {
+            bail!("could not register shortcuts: {}. Change them in the Dashboard.", errs.join("; "));
+        }
+    }
+    unsafe {
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool() {
+            match msg.message {
+                WM_HOTKEY if msg.wParam.0 == 1 => on_event(HotkeyEvent::Act),
+                WM_HOTKEY if msg.wParam.0 == 2 => on_event(HotkeyEvent::Voice),
+                WM_VOICE_STOP => on_event(HotkeyEvent::VoiceStop),
+                WM_RELOAD_HOTKEYS => {
+                    let errs = register_hotkeys();
+                    if !errs.is_empty() {
+                        eprintln!("hotkeys: {}", errs.join("; "));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn post_to_hotkey_thread(msg: u32) {
+    let tid = HOTKEY_THREAD.load(Ordering::SeqCst);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Asks the hotkey thread to stop recording (used by the silence detector).
+pub fn post_voice_stop() {
+    post_to_hotkey_thread(WM_VOICE_STOP);
+}
+
+/// Asks the hotkey thread to re-register shortcuts after settings change.
+pub fn post_reload_hotkeys() {
+    post_to_hotkey_thread(WM_RELOAD_HOTKEYS);
+}
+
+/// Opens the Dashboard (a second window of this exe), or focuses it if open.
+pub fn open_dashboard() {
+    unsafe {
+        if let Ok(h) = FindWindowW(PCWSTR::null(), &HSTRING::from(config::DASHBOARD_TITLE)) {
+            if !h.0.is_null() {
+                let _ = ShowWindow(h, SW_RESTORE);
+                let _ = SetForegroundWindow(h);
+                return;
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::process::Command::new(exe).arg("--dashboard").spawn();
+    }
+}
+
+fn find_own() -> Option<HWND> {
+    unsafe {
+        FindWindowW(PCWSTR::null(), &HSTRING::from(config::WINDOW_TITLE))
+            .ok()
+            .filter(|h| !h.0.is_null())
+    }
+}
+
+pub fn own_hwnd() -> Option<isize> {
+    find_own().map(|h| h.0 as isize)
+}
+
+/// Shows the island at the top-centre of the monitor the mouse is on.
+pub fn show_popup() {
+    let Some(h) = find_own() else { return };
+    unsafe {
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        let mut wr = RECT::default();
+        let _ = GetWindowRect(h, &mut wr);
+        let ww = wr.right - wr.left;
+
+        let mon = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let (mut x, mut y) = (p.x - ww / 2, 0);
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let wa = mi.rcWork;
+            x = wa.left + (wa.right - wa.left - ww) / 2;
+            y = wa.top;
+        }
+        let _ = SetWindowPos(h, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_SHOWWINDOW);
+        let _ = ShowWindow(h, SW_SHOWNORMAL);
+        let _ = SetForegroundWindow(h);
+    }
+}
+
+pub fn hide_popup() {
+    if let Some(h) = find_own() {
+        unsafe {
+            let _ = ShowWindow(h, SW_HIDE);
+        }
+    }
+}
+
+pub fn focus_window(v: isize) {
+    let h = hwnd(v);
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(h);
+    }
+}
+
+fn key(vk: VIRTUAL_KEY, up: bool) -> INPUT {
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: vk,
+                wScan: 0,
+                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+pub fn send_ctrl_v() {
+    let v = VIRTUAL_KEY(0x56);
+    let inputs = [key(VK_CONTROL, false), key(v, false), key(v, true), key(VK_CONTROL, true)];
+    unsafe {
+        SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
+}
+
+pub fn send_enter() {
+    let inputs = [key(VK_RETURN, false), key(VK_RETURN, true)];
+    unsafe {
+        SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
+}
+
+/// Runs a command in a new console window that stays open.
+pub fn spawn_console(cmd: &str, shell: &str) -> Result<()> {
+    let mut c = match shell {
+        "cmd" => {
+            let mut c = std::process::Command::new("cmd");
+            c.arg("/K").raw_arg(cmd);
+            c
+        }
+        _ => {
+            let mut c = std::process::Command::new("powershell");
+            c.args(["-NoExit", "-Command", cmd]);
+            c
+        }
+    };
+    c.creation_flags(CREATE_NEW_CONSOLE).spawn()?;
+    Ok(())
+}
+
+pub fn open_file(path: &std::path::Path) -> Result<()> {
+    std::process::Command::new("explorer").arg(path).spawn()?;
+    Ok(())
+}

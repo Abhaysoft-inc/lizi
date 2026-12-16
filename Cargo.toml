@@ -1,0 +1,44 @@
+[package]
+name = "drishti"
+version = "0.1.0"
+edition = "2021"
+description = "Private on-device AI helper that sees your screen (Kaya PS4)"
+
+[dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+regex = "1"
+base64 = "0.22"
+chrono = "0.4"
+arboard = "3"
+rust_xlsxwriter = "0.79"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+eframe = "0.29"
+# No TLS at all: the app can only speak plain HTTP to Ollama on 127.0.0.1.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart"] }
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = "0.19"
+cpal = "0.15"
+windows = { version = "0.58", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

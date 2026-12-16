@@ -1,0 +1,67 @@
+//! Side effects. Only ever called from an Approve click in the popup.
+
+use crate::platform;
+use crate::table;
+use anyhow::Result;
+use std::thread::sleep;
+use std::time::Duration;
+
+fn clipboard_set(text: &str) -> Result<()> {
+    arboard::Clipboard::new()?.set_text(text.to_string())?;
+    Ok(())
+}
+
+/// Paste into the original window. `press_enter` = run it (terminal only).
+pub fn paste_into(target: isize, text: &str, press_enter: bool) -> Result<()> {
+    clipboard_set(text)?;
+    platform::hide_popup();
+    platform::focus_window(target);
+    sleep(Duration::from_millis(150)); // let focus settle
+    platform::send_ctrl_v();
+    if press_enter {
+        sleep(Duration::from_millis(60));
+        platform::send_enter();
+    }
+    Ok(())
+}
+
+pub fn copy(text: &str) -> Result<()> {
+    clipboard_set(text)
+}
+
+pub fn run_in_new_console(cmd: &str, shell: &str) -> Result<()> {
+    platform::spawn_console(cmd, shell)
+}
+
+pub fn table_tsv(rows: &[Vec<String>]) -> String {
+    rows.iter().map(|r| r.join("\t")).collect::<Vec<_>>().join("\n")
+}
+
+/// Writes rows to Downloads\drishti_table_<time>.xlsx and opens it.
+pub fn save_table(rows: &[Vec<String>]) -> Result<std::path::PathBuf> {
+    use rust_xlsxwriter::{Format, Workbook};
+    let mut wb = Workbook::new();
+    let ws = wb.add_worksheet();
+    let bold = Format::new().set_bold();
+    for (r, row) in rows.iter().enumerate() {
+        for (c, cell) in row.iter().enumerate() {
+            let (r, c) = (r as u32, c as u16);
+            if r == 0 {
+                ws.write_string_with_format(r, c, cell, &bold)?;
+            } else if let Some(n) = table::as_number(cell) {
+                ws.write_number(r, c, n)?;
+            } else {
+                ws.write_string(r, c, cell)?;
+            }
+        }
+    }
+    let dir = platform::downloads_dir();
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!(
+        "drishti_table_{}.xlsx",
+        chrono::Local::now().format("%Y%m%d_%H%M%S")
+    ));
+    wb.save(&path)?;
+    platform::open_file(&path)?;
+    Ok(path)
+}
