@@ -5,9 +5,11 @@ use crate::config;
 use crate::llm::{field, Llm};
 use crate::prompts;
 use crate::table;
-use crate::types::{Action, Captured, OcrOutput};
+use crate::types::{Action, Captured, FormField, OcrOutput};
 use anyhow::{anyhow, Result};
 use base64::Engine;
+use regex::Regex;
+use std::collections::BTreeSet;
 
 pub type Outcome = (String, Action, String);
 
@@ -102,8 +104,6 @@ pub fn table(ocr: &OcrOutput) -> Option<Outcome> {
     Some((summary, Action::Table { rows }, "none (OCR geometry)".into()))
 }
 
-/// Reply to the LATEST incoming chat messages. The conversation is rebuilt from
-/// bubble positions (chat::parse); the target messages are picked in code.
 pub fn reply(
     llm: &Llm,
     ocr: &OcrOutput,
@@ -112,7 +112,33 @@ pub fn reply(
     text: &str,
     ctx: &Ctx,
 ) -> Result<Outcome> {
+    reply_with_mode(llm, ocr, width, height, text, ctx, false)
+}
+
+/// Reply to the LATEST incoming chat messages or an open email thread.
+pub fn reply_with_mode(
+    llm: &Llm,
+    ocr: &OcrOutput,
+    width: u32,
+    height: u32,
+    text: &str,
+    ctx: &Ctx,
+    is_email: bool,
+) -> Result<Outcome> {
     let model = config::text_model();
+    if is_email {
+        let body = tail_chars(text, config::TEXT_MAX_CHARS);
+        let lang_hint = detect_language_hint(&body);
+        let user = format!("{}\n\n{}", with_request(ctx, &body), lang_hint);
+        let v = llm.chat_json(&model, prompts::EMAIL, &user, None, 200)?;
+        let reply = field(&v, "reply");
+        if reply.is_empty() {
+            return Err(anyhow!("model gave no email reply"));
+        }
+        let summary = field(&v, "summary");
+        let summary = if summary.is_empty() { "Email reply draft".into() } else { summary };
+        return Ok((summary, Action::Reply { text: reply }, model));
+    }
     let bubbles = chat::parse(ocr, width as f32, height as f32);
     let latest_run = chat::latest_incoming_run(&bubbles);
     let user = match &latest_run {
@@ -161,6 +187,97 @@ pub fn reply(
 fn truncate(s: &str, n: usize) -> String {
     let c: Vec<char> = s.chars().collect();
     if c.len() <= n { s.to_string() } else { format!("{}…", c[..n].iter().collect::<String>()) }
+}
+
+pub fn pdf_summary(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
+    let model = config::text_model();
+    let user = with_request(ctx, &tail_chars(text, config::TEXT_MAX_CHARS));
+    let v = llm.chat_json(&model, prompts::PDF_SUMMARY, &user, None, 220)?;
+    let summary = field(&v, "summary");
+    let bullets: Vec<String> = v
+        .get("bullets")
+        .and_then(|b| b.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str())
+                .map(|s| s.trim().trim_start_matches(['•', '-', '*']).trim())
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("• {s}"))
+                .collect()
+        })
+        .unwrap_or_default();
+    let body = if !bullets.is_empty() {
+        bullets.join("\n")
+    } else {
+        field(&v, "suggestion")
+    };
+    if body.is_empty() {
+        return Err(anyhow!("model gave no summary"));
+    }
+    let summary = if summary.is_empty() { "PDF summary".into() } else { summary };
+    Ok((summary, Action::Copy { text: body }, model))
+}
+
+pub fn form_fill(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
+    let model = config::text_model();
+    let mut prefix = String::new();
+    if let Some(prof) = crate::profile::prompt_block() {
+        prefix.push_str(&prof);
+        prefix.push_str("\n\n");
+    }
+    let body = format!("{prefix}{}", with_request(ctx, &tail_chars(text, config::TEXT_MAX_CHARS)));
+    let v = llm.chat_json(&model, prompts::FORM, &body, None, 280)?;
+    let summary = field(&v, "summary");
+    let fields: Vec<FormField> = v
+        .get("fields")
+        .and_then(|f| f.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let label = item.get("label").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                    let value = item.get("value").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+                    if label.is_empty() { None } else { Some(FormField { label, value }) }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if fields.is_empty() {
+        return Err(anyhow!("couldn't detect form fields on screen"));
+    }
+    let summary = if summary.is_empty() {
+        format!("Detected {} form field{}", fields.len(), if fields.len() == 1 { "" } else { "s" })
+    } else {
+        summary
+    };
+    Ok((summary, Action::Form { fields }, model))
+}
+
+/// Zero-LLM regex extraction for emails, links, or phone numbers on screen.
+pub fn extract_items(text: &str, request: Option<&str>) -> Option<Outcome> {
+    let r = request.unwrap_or("").to_lowercase();
+    let (label, pattern) = if r.contains("email") || r.contains("mail") {
+        ("Emails on screen", r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
+    } else if r.contains("link") || r.contains("url") || r.contains("website") {
+        ("Links on screen", r#"(?i)https?://[^\s<>"')\]]+"#)
+    } else if r.contains("phone") || r.contains("number") || r.contains("mobile") {
+        ("Phone numbers on screen", r"(?:\+?\d{1,3}[\s-]?)?(?:\(?\d{3,5}\)?[\s-]?)\d{3,5}[\s-]?\d{3,5}")
+    } else {
+        return None;
+    };
+    let re = Regex::new(pattern).ok()?;
+    let mut seen = BTreeSet::new();
+    let mut items = Vec::new();
+    for m in re.find_iter(text) {
+        let s = m.as_str().trim().trim_end_matches(['.', ',', ';']);
+        if s.len() >= 5 && seen.insert(s.to_string()) {
+            items.push(s.to_string());
+        }
+    }
+    if items.is_empty() {
+        return Some((format!("No {label} found"), Action::Copy { text: String::new() }, "none (OCR regex)".into()));
+    }
+    let summary = format!("{label}: {} found", items.len());
+    Some((summary, Action::Copy { text: items.join("\n") }, "none (OCR regex)".into()))
 }
 
 pub fn generic(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
@@ -229,4 +346,29 @@ pub fn agent(llm: &Llm, text: &str, app: &str, title: &str, ocr: &OcrOutput, ctx
         }
     }
     Ok((summary, Action::Plan { steps }, model))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_emails_and_links() {
+        let txt = "Reach us at team@lizi.dev or support@example.org! Docs: https://example.org/docs and https://github.com/lizi.";
+        let (sum, act, _) = extract_items(txt, Some("extract emails")).unwrap();
+        assert!(sum.contains("2 found"));
+        if let Action::Copy { text } = act {
+            assert!(text.contains("team@lizi.dev"));
+            assert!(text.contains("support@example.org"));
+        } else {
+            panic!("expected Copy");
+        }
+        let (_, act2, _) = extract_items(txt, Some("all links")).unwrap();
+        if let Action::Copy { text } = act2 {
+            assert!(text.contains("https://example.org/docs"));
+            assert!(text.contains("https://github.com/lizi"));
+        } else {
+            panic!("expected Copy");
+        }
+    }
 }

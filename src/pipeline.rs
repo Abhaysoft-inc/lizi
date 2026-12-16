@@ -213,7 +213,8 @@ fn analyze(
         (_, Some(r), _) => format!("{r} {}", cap.title),
         (Task::Reply, _, Some(l)) => format!("{l} {}", cap.title),
         (Task::TerminalFix, _, _) => last_lines(&text, 6),
-        (Task::Table, _, _) => String::new(), // tables don't need memory
+        (Task::FormFill, _, _) => format!("form profile {}", cap.title),
+        (Task::Table | Task::Extract, _, _) => String::new(), // no memory needed
         _ => text.chars().take(400).collect(),
     };
     let rec = memory::recall(&query, &cap.title, 4);
@@ -223,12 +224,25 @@ fn analyze(
     let t = Instant::now();
     let (summary, action, model) = match task {
         Task::TerminalFix => tasks::terminal(llm, &text, &ctx)?,
-        Task::Reply => tasks::reply(llm, &ocr, cap.width, cap.height, &text, &ctx)?,
+        Task::Reply => tasks::reply_with_mode(llm, &ocr, cap.width, cap.height, &text, &ctx, hint == AppHint::Email)?,
+        Task::PdfSummary => tasks::pdf_summary(llm, &text, &ctx)?,
+        Task::FormFill => tasks::form_fill(llm, &text, &ctx)?,
+        Task::Extract => match tasks::extract_items(&text, request) {
+            Some(o) => o,
+            None => {
+                task = Task::Generic;
+                tasks::generic(llm, &text, &ctx)?
+            }
+        },
         Task::Vision => tasks::vision(llm, cap, &ctx)?,
         Task::Generic => tasks::generic(llm, &text, &ctx)?,
         Task::Agent => tasks::agent(llm, &text, &cap.process, &cap.title, &ocr, &ctx)?,
         Task::Table => match tasks::table(&ocr) {
             Some(o) => o,
+            None if hint == AppHint::Pdf => {
+                task = Task::PdfSummary; // PDF without a table → summarize it cleanly
+                tasks::pdf_summary(llm, &text, &ctx)?
+            }
             None => {
                 task = Task::Generic; // no table visible: fall back to a suggestion
                 tasks::generic(llm, &text, &ctx)?

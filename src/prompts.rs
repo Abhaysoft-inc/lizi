@@ -47,6 +47,32 @@ Reply ONLY with JSON:
  "suggestion": "<the useful output, max 80 words>"}
 If the user asked something, answer it in "suggestion"."#;
 
+pub const PDF_SUMMARY: &str = r#"You summarize a PDF document page from its OCR text.
+Write a clear, structured summary preserving real numbers, names, dates, and action items.
+Format the summary as 3-5 concise bullet points (using "• ").
+Reply ONLY with JSON:
+{"summary": "<document topic/title, max 12 words>",
+ "bullets": ["<point 1>", "<point 2>", "<point 3>"]}
+If a "User asked:" line is given, focus the bullets on answering what they asked."#;
+
+pub const FORM: &str = r#"You help the user fill a form shown on screen.
+You receive OCR text of the form, plus any saved user profile details and memories.
+Extract the visible editable input fields (max 8 fields, top to bottom).
+For each field:
+- Use the saved profile/memory value if it matches (e.g. Name, Email, Phone, College, GitHub, LinkedIn, City).
+- If it is an open-ended question (e.g. "Why do you want to join?", "Project description"), draft a crisp, helpful answer based on context/profile.
+- If a value is unknown personal data not in the profile, leave it "" so the user can fill it.
+Reply ONLY with JSON:
+{"summary": "<what form this is, max 10 words>",
+ "fields": [{"label": "<field label>", "value": "<suggested value or empty>"}]}"#;
+
+pub const EMAIL: &str = r#"You write the user's email reply from OCR text of an open email thread.
+Match the email's language and tone (professional or casual), keep it concise and clear, and include an appropriate greeting and sign-off.
+Reply ONLY with JSON:
+{"summary": "<what the email is about, max 12 words>",
+ "reply": "<complete email reply body, max 90 words>"}
+If a "User asked:" line is given, follow that instruction."#;
+
 pub const AGENT: &str = r#"You turn the user's spoken request into a short plan of tool steps on their Windows PC.
 Use ONLY these tools (max 6 steps). Each step is an object with "tool" plus its fields:
 - open_app {name}            e.g. chrome, edge, notepad, vs code, excel, whatsapp, telegram, spotify, settings, calculator, snipping tool

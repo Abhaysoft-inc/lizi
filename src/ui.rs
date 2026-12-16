@@ -34,6 +34,7 @@ pub struct App {
     /// Last time the user touched the card (hover, keys, focus): auto-hide counts from here.
     last_touch: Instant,
     edit: String,
+    form_fields: Vec<crate::types::FormField>,
     content_h: f32,
     moving: bool,
     drag_offset: (i32, i32),
@@ -50,6 +51,11 @@ enum Click {
     Paste,
     Copy,
     SaveTable,
+    SaveNote,
+    AutoFillForm,
+    SaveProfile,
+    PasteField(usize),
+    CopyField(usize),
     RunPlan,
 }
 
@@ -240,6 +246,7 @@ impl App {
             seen_gen: u64::MAX,
             last_touch: Instant::now(),
             edit: String::new(),
+            form_fields: Vec::new(),
             content_h: PILL_H,
             moving: false,
             drag_offset: (0, 0),
@@ -256,10 +263,13 @@ impl App {
 
     fn execute(&mut self, p: &Proposal, click: Click, ctx: &egui::Context) {
         let edit = self.edit.clone();
+        let fields = self.form_fields.clone();
         let p = p.clone();
         let shared = self.shared.clone();
         let ctx = ctx.clone();
-        self.close();
+        if !matches!(click, Click::CopyField(_)) {
+            self.close();
+        }
         // Remember what you approved: it teaches Lizi your style and fixes.
         match (&p.action, click) {
             (Action::Reply { .. }, Click::Paste | Click::Copy) => crate::memory::remember(
@@ -269,6 +279,9 @@ impl App {
                 &format!("They said: {} | I replied: {}", p.context, edit),
                 false,
             ),
+            (Action::Form { .. }, Click::AutoFillForm | Click::SaveProfile) => {
+                let _ = crate::profile::merge_fields(&fields);
+            }
             (Action::Plan { steps }, Click::RunPlan) => crate::memory::remember(
                 crate::memory::kind::TASK,
                 &p.process,
@@ -292,8 +305,29 @@ impl App {
         std::thread::spawn(move || {
             let res = match (&p.action, click) {
                 (Action::Command { .. }, Click::PasteRun) => actions::paste_into(p.target_hwnd, &edit, true),
-                (Action::Reply { .. }, Click::Paste) => actions::paste_into(p.target_hwnd, &edit, false),
+                (Action::Reply { .. } | Action::Copy { .. }, Click::Paste) => actions::paste_into(p.target_hwnd, &edit, false),
                 (Action::Table { rows }, Click::SaveTable) => actions::save_table(rows).map(|_| ()),
+                (Action::Copy { .. }, Click::SaveNote) => actions::save_note(&p.summary, &edit).map(|_| ()),
+                (Action::Form { .. }, Click::AutoFillForm) => {
+                    let vals: Vec<String> = fields.iter().map(|f| f.value.clone()).collect();
+                    actions::autofill_form(p.target_hwnd, &vals)
+                }
+                (Action::Form { .. }, Click::SaveProfile) => crate::profile::merge_fields(&fields).map(|n| {
+                    shared.set(Phase::Notice(
+                        format!("Saved {n} field{} to profile", if n == 1 { "" } else { "s" }),
+                        Instant::now() + Duration::from_secs(3),
+                    ));
+                    platform::show_popup_quiet();
+                    ctx.request_repaint();
+                }),
+                (Action::Form { .. }, Click::PasteField(i)) => {
+                    let val = fields.get(i).map(|f| f.value.as_str()).unwrap_or("");
+                    actions::paste_into(p.target_hwnd, val, false)
+                }
+                (Action::Form { .. }, Click::CopyField(i)) => {
+                    let val = fields.get(i).map(|f| f.value.as_str()).unwrap_or("");
+                    actions::copy(val)
+                }
                 (Action::Plan { steps }, Click::RunPlan) => {
                     // Notices appear without stealing focus from the app being typed into.
                     let notify_later: Arc<dyn Fn(String) + Send + Sync> = {
@@ -424,12 +458,45 @@ impl App {
                 });
                 ("Open in Excel", Click::SaveTable, true)
             }
+            Action::Form { .. } => {
+                let mut field_click = Click::None;
+                box_frame.show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(210.0).show(ui, |ui| {
+                        for (i, f) in self.form_fields.iter_mut().enumerate() {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(&f.label).small().color(pal().muted));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let has_val = !f.value.trim().is_empty();
+                                    ui.add_enabled_ui(has_val, |ui| {
+                                        if crate::kit::button(ui, "Copy", crate::kit::Variant::Ghost) {
+                                            field_click = Click::CopyField(i);
+                                        }
+                                        if crate::kit::button(ui, "Paste", crate::kit::Variant::Outline) {
+                                            field_click = Click::PasteField(i);
+                                        }
+                                    });
+                                });
+                            });
+                            ui.add(
+                                egui::TextEdit::singleline(&mut f.value)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("Type value…"),
+                            );
+                        }
+                    });
+                });
+                if !matches!(field_click, Click::None) {
+                    return field_click;
+                }
+                ("Auto-fill", Click::AutoFillForm, self.form_fields.iter().any(|f| !f.value.trim().is_empty()))
+            }
             Action::Reply { .. } | Action::Copy { .. } => {
+                let rows = if p.task == crate::types::Task::PdfSummary { 5 } else { 2 };
                 box_frame.show(ui, |ui| {
                     ui.add(
                         egui::TextEdit::multiline(&mut self.edit)
                             .frame(false)
-                            .desired_rows(2)
+                            .desired_rows(rows)
                             .desired_width(f32::INFINITY),
                     );
                 });
@@ -444,6 +511,27 @@ impl App {
         ui.horizontal(|ui| {
             if crate::kit::button_kbd(ui, primary, "Tab", crate::kit::Variant::Default, enabled) || (tab && enabled) {
                 click = approve;
+            }
+            if matches!(p.action, Action::Copy { .. }) {
+                let has_edit = !self.edit.trim().is_empty();
+                ui.add_enabled_ui(has_edit, |ui| {
+                    if crate::kit::button(ui, "Paste", crate::kit::Variant::Outline) {
+                        click = Click::Paste;
+                    }
+                    if p.task == crate::types::Task::PdfSummary
+                        && crate::kit::button(ui, "Save note", crate::kit::Variant::Outline)
+                    {
+                        click = Click::SaveNote;
+                    }
+                });
+            }
+            if matches!(p.action, Action::Form { .. }) {
+                let has_any = self.form_fields.iter().any(|f| !f.value.trim().is_empty());
+                ui.add_enabled_ui(has_any, |ui| {
+                    if crate::kit::button(ui, "Save profile", crate::kit::Variant::Outline) {
+                        click = Click::SaveProfile;
+                    }
+                });
             }
             if crate::kit::button_kbd(ui, "Cancel", "Esc", crate::kit::Variant::Outline, true) {
                 click = Click::Cancel;
@@ -483,7 +571,11 @@ impl eframe::App for App {
                 self.edit = match &p.action {
                     Action::Command { cmd, .. } => cmd.clone(),
                     Action::Reply { text } | Action::Copy { text } => text.clone(),
-                    Action::Table { .. } | Action::Plan { .. } => String::new(),
+                    Action::Table { .. } | Action::Form { .. } | Action::Plan { .. } => String::new(),
+                };
+                self.form_fields = match &p.action {
+                    Action::Form { fields } => fields.clone(),
+                    _ => Vec::new(),
                 };
             }
         }

@@ -19,6 +19,7 @@ mod metrics;
 mod onboarding;
 mod pipeline;
 mod platform;
+mod profile;
 mod prompts;
 mod router;
 mod safety;

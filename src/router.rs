@@ -7,6 +7,8 @@ pub enum AppHint {
     Terminal,
     Pdf,
     Chat,
+    Email,
+    Form,
     Other,
 }
 
@@ -29,11 +31,14 @@ const CHAT_APPS: &[&str] = &[
     "telegram.exe",
     "ms-teams.exe",
     "discord.exe",
-    "outlook.exe",
-    "olk.exe",
 ];
-const CHAT_TITLES: &[&str] =
-    &["whatsapp", "gmail", "outlook", "slack", "telegram", "teams", "discord", "inbox", "messenger"];
+const CHAT_TITLES: &[&str] = &["whatsapp", "slack", "telegram", "teams", "discord", "messenger"];
+const EMAIL_APPS: &[&str] = &["outlook.exe", "olk.exe", "thunderbird.exe"];
+const EMAIL_TITLES: &[&str] = &["gmail", "outlook", "inbox", "yahoo mail", "proton mail", "protonmail"];
+const FORM_TITLES: &[&str] = &[
+    "google forms", "forms.gle", "typeform", "jotform", "tally.so", "application form",
+    "registration form", "feedback form", "survey", "sign up", "signup", "checkout",
+];
 const ERROR_WORDS: &[&str] = &[
     "error",
     "traceback",
@@ -52,10 +57,14 @@ pub fn app_hint(process: &str, title: &str) -> AppHint {
     let t = title.to_lowercase();
     if TERMINALS.contains(&process) {
         AppHint::Terminal
-    } else if t.contains(".pdf") || PDF_APPS.contains(&process) {
+    } else if t.contains(".pdf") || t.ends_with(" pdf") || t.contains(" pdf ") || PDF_APPS.contains(&process) {
         AppHint::Pdf
+    } else if EMAIL_APPS.contains(&process) || EMAIL_TITLES.iter().any(|k| t.contains(k)) {
+        AppHint::Email
     } else if CHAT_APPS.contains(&process) || CHAT_TITLES.iter().any(|k| t.contains(k)) {
         AppHint::Chat
+    } else if FORM_TITLES.iter().any(|k| t.contains(k)) {
+        AppHint::Form
     } else {
         AppHint::Other
     }
@@ -64,6 +73,27 @@ pub fn app_hint(process: &str, title: &str) -> AppHint {
 pub fn has_error(text: &str) -> bool {
     let low = text.to_lowercase();
     ERROR_WORDS.iter().any(|w| low.contains(w))
+}
+
+/// Heuristic for web/app forms in OCR text.
+pub fn has_form(text: &str) -> bool {
+    let low = text.to_lowercase();
+    let mut score = 0usize;
+    for strong in ["your answer", "indicates required question", "clear form", "choose an option"] {
+        if low.contains(strong) {
+            score += 2;
+        }
+    }
+    for cue in [
+        "full name", "first name", "last name", "email", "phone", "mobile",
+        "address", "college", "university", "github", "linkedin", "portfolio",
+        "team name", "project title", "submit", "required", "pin code", "zip code",
+    ] {
+        if low.contains(cue) {
+            score += 1;
+        }
+    }
+    score >= 3
 }
 
 /// Words that mean "do something" (English + Hinglish) → the task agent.
@@ -83,7 +113,7 @@ const LAUNCH_WORDS: &[&str] = &["open", "launch", "go to", "switch to", "kholo",
 
 pub fn is_action(request: &str) -> bool {
     let r = format!(" {} ", request.to_lowercase());
-    ACTION_WORDS.iter().any(|w| r.contains(&format!(" {}", w.trim_end())) )
+    ACTION_WORDS.iter().any(|w| r.contains(&format!(" {}", w.trim_end())))
 }
 
 fn has_launch_action(request: &str) -> bool {
@@ -95,8 +125,22 @@ fn has_launch_action(request: &str) -> bool {
 pub fn route(hint: AppHint, text: &str, words: usize, min_words: usize, request: Option<&str>) -> Task {
     if let Some(r) = request.map(|r| r.to_lowercase()) {
         let has = |ks: &[&str]| ks.iter().any(|k| r.contains(k));
+        if has(&["extract email", "extract link", "extract url", "extract phone", "extract number", "all links", "all emails"]) {
+            return Task::Extract;
+        }
         if has(&["table", "excel", "sheet", "spreadsheet"]) && !has_launch_action(&r) {
             return Task::Table;
+        }
+        if hint == AppHint::Pdf
+            && has(&["summary", "summarize", "summarise", "explain", "tldr", "key point", "bullet", "notes"])
+            && !has_launch_action(&r)
+        {
+            return Task::PdfSummary;
+        }
+        if has(&["fill form", "fill this form", "autofill", "form bharo", "fill details", "fill my"])
+            && !has_launch_action(&r)
+        {
+            return Task::FormFill;
         }
         if (hint == AppHint::Terminal || has_error(text))
             && has(&["fix", "error", "command", "run", "install", "solve", "theek"])
@@ -111,6 +155,11 @@ pub fn route(hint: AppHint, text: &str, words: usize, min_words: usize, request:
         if hint != AppHint::Terminal && has(&["reply", "respond", "answer", "jawab", "bol do"]) {
             return Task::Reply;
         }
+        if (hint == AppHint::Form || (hint == AppHint::Other && has_form(text)))
+            && has(&["fill", "help", "complete"])
+        {
+            return Task::FormFill;
+        }
         if is_action(&r) {
             return Task::Agent;
         }
@@ -119,7 +168,9 @@ pub fn route(hint: AppHint, text: &str, words: usize, min_words: usize, request:
     match hint {
         AppHint::Terminal if has_error(text) => Task::TerminalFix,
         AppHint::Pdf => Task::Table,
-        AppHint::Chat => Task::Reply,
+        AppHint::Chat | AppHint::Email => Task::Reply,
+        AppHint::Form => Task::FormFill,
+        _ if has_form(text) => Task::FormFill,
         _ if words < min_words => Task::Vision,
         _ => Task::Generic,
     }
@@ -137,8 +188,13 @@ mod tests {
         assert_eq!(route(h, "PS C:\\> ls", 50, 20, None), Task::Generic);
         assert_eq!(app_hint("msedge.exe", "annual_report.pdf - Edge"), AppHint::Pdf);
         assert_eq!(app_hint("chrome.exe", "(3) WhatsApp - Chrome"), AppHint::Chat);
+        assert_eq!(app_hint("chrome.exe", "Inbox - Gmail"), AppHint::Email);
+        assert_eq!(app_hint("chrome.exe", "Hackathon Registration - Google Forms"), AppHint::Form);
         assert_eq!(route(AppHint::Other, "", 3, 20, None), Task::Vision);
         assert_eq!(route(AppHint::Other, "x", 50, 20, Some("put this table in Excel")), Task::Table);
+        assert_eq!(route(AppHint::Pdf, "x", 50, 20, Some("summarize this pdf")), Task::PdfSummary);
+        assert_eq!(route(AppHint::Other, "Full Name * Your answer Email * Submit", 50, 20, None), Task::FormFill);
+        assert_eq!(route(AppHint::Other, "x", 50, 20, Some("extract emails from this page")), Task::Extract);
         assert_eq!(route(AppHint::Chat, "x", 50, 20, Some("summarise this chat")), Task::Generic);
         assert_eq!(route(AppHint::Other, "x", 50, 20, Some("reply saying I'll be late")), Task::Reply);
         assert_eq!(route(AppHint::Other, "x", 50, 20, Some("open youtube and play lofi")), Task::Agent);

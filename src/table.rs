@@ -88,8 +88,11 @@ pub fn extract(words: &[OcrWord]) -> Option<Vec<Vec<String>>> {
     // Column template = the row with the most cells.
     let template = block.iter().max_by_key(|r| r.len())?.clone();
     let ncols = template.len();
+    if block.len() == 2 && ncols < 3 {
+        return None;
+    }
 
-    let out = block
+    let out: Vec<Vec<String>> = block
         .iter()
         .map(|r| {
             let mut row = vec![String::new(); ncols];
@@ -114,6 +117,20 @@ pub fn extract(words: &[OcrWord]) -> Option<Vec<Vec<String>>> {
             row
         })
         .collect();
+
+    // Reject prose paragraphs / two-column articles posing as a table.
+    let non_empty_cells: Vec<&String> = out.iter().flatten().filter(|c| !c.is_empty()).collect();
+    if non_empty_cells.is_empty() {
+        return None;
+    }
+    let total_words: usize = non_empty_cells.iter().map(|c| c.split_whitespace().count()).sum();
+    if total_words as f32 / non_empty_cells.len() as f32 > 7.5 {
+        return None;
+    }
+    let populated_rows = out.iter().filter(|r| r.iter().filter(|c| !c.is_empty()).count() >= 2).count();
+    if populated_rows < 2 {
+        return None;
+    }
     Some(out)
 }
 
@@ -169,5 +186,14 @@ mod tests {
         assert_eq!(as_number("(20)"), Some(-20.0));
         assert_eq!(as_number("12%"), Some(0.12));
         assert_eq!(as_number("Year"), None);
+
+        // Two lines of two-column prose shouldn't trigger table extraction.
+        let prose = vec![
+            w("Introduction", 10.0, 10.0),
+            w("Abstract", 300.0, 10.0),
+            w("Summary", 10.0, 30.0),
+            w("Conclusion", 300.0, 30.0),
+        ];
+        assert!(extract(&prose).is_none());
     }
 }

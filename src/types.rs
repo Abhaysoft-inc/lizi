@@ -50,6 +50,9 @@ impl OcrOutput {
 pub enum Task {
     TerminalFix,
     Table,
+    PdfSummary,
+    FormFill,
+    Extract,
     Reply,
     Generic,
     Vision,
@@ -62,6 +65,9 @@ impl Task {
         match self {
             Task::TerminalFix => "Terminal fix",
             Task::Table => "Table to Excel",
+            Task::PdfSummary => "PDF summary",
+            Task::FormFill => "Form fill",
+            Task::Extract => "Extracted items",
             Task::Reply => "Reply draft",
             Task::Generic => "Suggestion",
             Task::Vision => "Suggestion (vision)",
@@ -70,11 +76,18 @@ impl Task {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormField {
+    pub label: String,
+    pub value: String,
+}
+
 #[derive(Clone, Debug)]
 pub enum Action {
     /// Shell command; shell is "powershell", "cmd" or "bash".
     Command { cmd: String, shell: String },
     Table { rows: Vec<Vec<String>> },
+    Form { fields: Vec<FormField> },
     Reply { text: String },
     Copy { text: String },
     /// Steps for the task agent; one Approve runs them all.

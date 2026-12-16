@@ -58,7 +58,7 @@ pub fn url_problem(url: &str) -> Option<String> {
 }
 
 /// Hard timeout for one model call.
-pub const LLM_TIMEOUT_SECS: u64 = 8;
+pub const LLM_TIMEOUT_SECS: u64 = 20;
 /// Small context = less VRAM and faster prompt processing on a 6 GB card.
 pub const NUM_CTX: u32 = 4096;
 
