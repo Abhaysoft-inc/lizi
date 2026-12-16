@@ -132,8 +132,8 @@ impl Step {
             }
             Step::CreateFolder { path } => format!("Create folder {path}"),
             Step::CreateFile { path, content } => format!("Create file {path} ({} chars)", content.chars().count()),
-            Step::Rename { from, to } => format!("Rename {from} → {to}"),
-            Step::Move { from, to } => format!("Move {from} → {to}"),
+            Step::Rename { from, to } => format!("Rename {from} to {to}"),
+            Step::Move { from, to } => format!("Move {from} to {to}"),
             Step::SaveTable { path, rows } => format!("Save table ({} rows) to Excel in {path}", rows.len()),
             Step::ReplyChat { instruction } => {
                 if instruction.is_empty() {
@@ -155,7 +155,7 @@ impl Step {
             },
             Step::Brightness { level } => format!("Set brightness to {level}%"),
             Step::Lock => "Lock the screen".into(),
-            Step::Timer { minutes, label } => format!("Timer {} → \"{label}\"", fmt_minutes(*minutes)),
+            Step::Timer { minutes, label } => format!("Timer {}: \"{label}\"", fmt_minutes(*minutes)),
         }
     }
 

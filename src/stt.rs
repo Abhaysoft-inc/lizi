@@ -8,8 +8,12 @@ use std::time::Duration;
 
 /// True if something is listening on the whisper port.
 fn server_up() -> bool {
-    let addr: std::net::SocketAddr = ([127, 0, 0, 1], config::WHISPER_PORT).into();
-    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+    let (host, port) = config::host_port(&config::whisper_url(), 8178);
+    let host = if host == "localhost" { "127.0.0.1".to_string() } else { host };
+    match format!("{host}:{port}").parse::<std::net::SocketAddr>() {
+        Ok(addr) => std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok(),
+        Err(_) => false,
+    }
 }
 
 /// Sends 16 kHz mono WAV bytes to whisper-server and returns the text.
@@ -37,7 +41,7 @@ pub fn transcribe(wav: Vec<u8>) -> Result<String> {
         .text("response_format", "json")
         .text("language", config::whisper_language());
     let v: serde_json::Value = client
-        .post(config::WHISPER_URL)
+        .post(format!("{}/inference", config::whisper_url()))
         .multipart(form)
         .send()
         .context("Whisper server dropped the request (it may still be loading the model). Try again in a few seconds.")?
@@ -87,6 +91,10 @@ fn find_file(dir: &std::path::Path, pred: impl Fn(&str) -> bool) -> Option<std::
 /// Starts whisper-server (hidden, localhost only) if a `whisper` folder with
 /// whisper-server.exe and a ggml-*.bin model is found. Returns a status line.
 pub fn start_server_if_available() -> Option<String> {
+    // Only start our own server when the address points at this computer.
+    if !config::is_local(&config::whisper_url()) {
+        return None;
+    }
     let dir = config::whisper_dir()?;
     let exe = find_file(&dir, |n| n == "whisper-server.exe" || n == "whisper-server")?;
     let model = find_file(&dir, |n| n.starts_with("ggml-") && n.ends_with(".bin"))?;
@@ -98,7 +106,7 @@ pub fn start_server_if_available() -> Option<String> {
         "--host",
         "127.0.0.1",
         "--port",
-        &config::WHISPER_PORT.to_string(),
+        &config::whisper_port().to_string(),
         "-l",
         &config::whisper_language(),
     ]);

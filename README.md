@@ -45,17 +45,17 @@ Built in Rust for the Kaya hackathon (PS4: *A private AI helper that sees your s
 **Memory:** Lizi remembers short notes of what it saw, plus the replies, fixes and tasks you approved, so answers fit your context. It uses keyword search (SQLite FTS5) and meaning search (local embeddings), and recall takes about 20–40 ms. It's stored only on your laptop.
 
 **Dashboard:** right-click the tray icon → **Dashboard & settings…**
-- Live status and your timing stats (p50, p95, % under 1.5 s)
+- Status, your typical reply time and a chart of recent runs
 - On/off switches for Memory, Voice, Tasks and "Explain before replying"
 - Shortcuts (click Change and press the keys), models, voice settings
-- Theme (Night or Day) and glass opacity
+- Theme (Night or Day), glass opacity, and how long a reply card stays before it hides itself (10 s by default, or never)
 - A memory viewer with search and delete, and run history
 
 | Overview | Memory |
 |---|---|
 | ![Dashboard overview](docs/dashboard.png) | ![Memory page](docs/memory.png) |
 
-**Themes:** the look matches the Lizi website: a black island, white ink and buttons, a night-sky card. Night is the default and Day is one click away in Dashboard → Appearance.
+**Look:** components follow [Rust/UI](https://rust-ui.com) (shadcn-style buttons, cards, switches, tabs, badges and key caps), redrawn natively in egui so the island stays fast. **Themes:** the look matches the Lizi website: a black island, white ink and buttons, a night-sky card. Night is the default and Day is one click away in Dashboard → Appearance.
 
 ![Night and Day](docs/themes.png)
 
@@ -64,8 +64,25 @@ Built in Rust for the Kaya hackathon (PS4: *A private AI helper that sees your s
 You need **Rust** (with Visual Studio Build Tools → "Desktop development with C++") and **[Ollama](https://ollama.com)**.
 
 1. Double-click **`setup.bat`** once. It pulls the models, downloads whisper.cpp and the speech model into `whisper\`, and builds the app.
-2. Double-click **`run.bat`**. Lizi starts in the tray (the little black island with two eyes, under **^**).
+2. Double-click **`run.bat`**. The first time, the **setup wizard** opens (see below). After that Lizi starts in the tray (the cat icon, under **^**).
 3. Wait about 10 s for the models to load, then press **Ctrl+Shift+Space** in any app.
+
+### Setup wizard
+
+On first launch Lizi shows four short screens:
+
+1. **Welcome**
+2. **Engine**: Ollama, LM Studio, llama.cpp or any OpenAI-compatible server, plus its address. It checks the connection by itself.
+3. **Model**: it detects your GPU and picks a fast model; missing Ollama models download in one click. A model for images is optional.
+4. **Ready**: your shortcuts (click one to change it) and a voice on/off switch.
+
+Then Lizi appears at the top-centre of the screen as the island and waits in the tray.
+
+Voice, memory, theme and everything else keep sensible defaults and can be changed in the Dashboard. **Run setup again** is on the Overview page.
+
+Addresses must be plain `http://`. Lizi has no TLS on purpose, so it can't reach cloud APIs. If you point it at another machine on your network, the wizard warns you that screen text would go there.
+
+![Setup wizard](docs/onboarding.png)
 
 | Keys | Does |
 |---|---|
@@ -117,6 +134,7 @@ Settings are saved to `%APPDATA%\Lizi\settings.json` and applied live, with no r
 
 ```powershell
 $env:LIZI_TEXT_MODEL="qwen3-vl:4b-instruct"   # smarter, ~1.7 s on a 3050
+$env:LIZI_LLM_URL="http://127.0.0.1:1234/v1"  # override the engine address
 $env:LIZI_GLASS_ALPHA="170"                   # more see-through island
 $env:LIZI_DEMO="reply"                        # preview the UI without a model:
                                               # command, table, reply, voice, task, notice, listening, working, banner, error
@@ -134,13 +152,15 @@ src/
   table.rs       OCR word boxes → table rows (no model)
   agent.rs       task agent: safe tools, plan parsing, path checks, execution
   memory.rs      local memory: SQLite FTS5 + embeddings, recall and remember
-  llm.rs         Ollama client (localhost, JSON mode)
+  llm.rs         AI engine client: Ollama or OpenAI-compatible (chat, models, embeddings, pull)
+  onboarding.rs  first-run setup wizard (lizi.exe --onboarding)
   stt.rs         whisper.cpp client and auto-start
   audio.rs       microphone → 16 kHz WAV
   safety.rs      blocked terminal commands
   actions.rs     paste / run / save xlsx / copy (on approve only)
   ui.rs          the island (egui)
   dashboard.rs   Dashboard window (lizi.exe --dashboard)
+  kit.rs         Rust/UI-style components for egui: Button, Card, Switch, Tabs, Badge, Kbd
   theme.rs       colours from the website (Night / Day)
   settings.rs    settings.json load/save and live reload
   platform/win.rs  Win32 + WinRT: hotkeys, capture, OCR, focus, key input

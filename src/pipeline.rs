@@ -147,7 +147,7 @@ impl Controller {
                 return;
             }
             Err(e) => {
-                self.show(Phase::Error(format!("{e:#}")));
+                self.show(Phase::Error(crate::llm::friendly(&e)));
                 return;
             }
         };
@@ -166,7 +166,7 @@ impl Controller {
                 metrics::append(&p);
                 Phase::Ready(Box::new(p))
             }
-            Err(e) => Phase::Error(format!("{e:#}")),
+            Err(e) => Phase::Error(crate::llm::friendly(&e)),
         };
         self.shared.set(phase);
         self.ctx.request_repaint();

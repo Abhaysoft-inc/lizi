@@ -31,6 +31,12 @@ pub struct Palette {
     pub side: Color32,
     pub card: Color32,
     pub field: Color32,
+    /// Rust/UI (shadcn) tokens: hairline borders, input borders, secondary surface
+    /// (also the tabs-list / muted background) and the hover "accent" surface.
+    pub border: Color32,
+    pub input: Color32,
+    pub secondary: Color32,
+    pub accent: Color32,
 }
 
 impl Palette {
@@ -61,6 +67,10 @@ pub const NIGHT: Palette = Palette {
     side: Color32::from_rgb(13, 14, 19),
     card: Color32::from_rgb(20, 21, 25), // the website's panel
     field: Color32::from_rgb(31, 33, 40),
+    border: Color32::from_rgb(38, 40, 47),
+    input: Color32::from_rgb(50, 53, 62),
+    secondary: Color32::from_rgb(33, 35, 42),
+    accent: Color32::from_rgb(38, 40, 48),
 };
 
 pub const DAY: Palette = Palette {
@@ -80,6 +90,10 @@ pub const DAY: Palette = Palette {
     side: Color32::from_rgb(235, 238, 244),
     card: Color32::from_rgb(255, 255, 255),
     field: Color32::from_rgb(229, 233, 240),
+    border: Color32::from_rgb(226, 229, 236),
+    input: Color32::from_rgb(214, 218, 227),
+    secondary: Color32::from_rgb(241, 243, 247),
+    accent: Color32::from_rgb(236, 239, 244),
 };
 
 /// Current palette from settings (`theme`: "dark" or "light").

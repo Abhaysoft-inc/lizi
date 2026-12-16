@@ -89,6 +89,15 @@ pub struct Dashboard {
     styled_dark: bool,
 }
 
+fn check_host(host: &str, port: u16) -> bool {
+    use std::net::ToSocketAddrs;
+    format!("{host}:{port}")
+        .to_socket_addrs()
+        .ok()
+        .and_then(|mut a| a.next())
+        .map_or(false, |a| TcpStream::connect_timeout(&a, Duration::from_millis(300)).is_ok())
+}
+
 fn check_port(port: u16) -> bool {
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
@@ -97,31 +106,17 @@ fn check_port(port: u16) -> bool {
 /// Background poller: Ollama models + whisper port, every 3 s.
 fn spawn_status_poller(status: Arc<Mutex<Status>>, ctx: egui::Context) {
     std::thread::spawn(move || {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_millis(1500))
-            .no_proxy()
-            .build()
-            .expect("http client");
         loop {
-            let tags: Option<serde_json::Value> = client
-                .get(format!("{}/api/tags", config::OLLAMA_URL))
-                .send()
-                .ok()
-                .and_then(|r| r.json().ok());
-            let mut models: Vec<String> = tags
-                .as_ref()
-                .and_then(|v| v["models"].as_array().cloned())
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|m| m["name"].as_str().map(String::from))
-                .collect();
-            models.sort();
+            let st = settings::get();
+            let models = crate::llm::list_models(&st.engine, &config::llm_url(), 1500);
+            let (wh, wp) = config::host_port(&config::whisper_url(), 8178);
+            let whisper_up = if config::is_local(&config::whisper_url()) { check_port(wp) } else { check_host(&wh, wp) };
             {
                 let mut s = status.lock().unwrap();
-                s.ollama = Some(tags.is_some());
-                s.whisper = Some(check_port(config::WHISPER_PORT));
-                if tags.is_some() {
-                    s.models = models;
+                s.ollama = Some(models.is_ok());
+                s.whisper = Some(whisper_up);
+                if let Ok(m) = models {
+                    s.models = m;
                 }
             }
             ctx.request_repaint();
@@ -171,93 +166,89 @@ fn percentile(mut v: Vec<f64>, p: f64) -> f64 {
     v[((v.len() - 1) as f64 * p).round() as usize]
 }
 
-fn style(ctx: &egui::Context) {
+pub(crate) fn style(ctx: &egui::Context) {
     crate::fonts::install(ctx);
     let mut v = if pal().dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     v.panel_fill = pal().bg;
-    v.window_fill = pal().bg;
     v.override_text_color = Some(pal().text);
-    v.extreme_bg_color = pal().field;
-    v.selection.bg_fill = pal().blue.linear_multiply(0.5);
-    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-        w.rounding = Rounding::same(10.0);
-    }
-    v.widgets.noninteractive.rounding = Rounding::same(10.0);
-    v.widgets.inactive.weak_bg_fill = pal().field;
-    v.widgets.hovered.weak_bg_fill = pal().frost(60);
+    crate::kit::apply_visuals(&mut v);
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
         s.spacing.item_spacing = vec2(10.0, 10.0);
-        s.spacing.button_padding = vec2(14.0, 7.0);
-        s.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(14.5));
+        s.spacing.button_padding = vec2(14.0, 8.0);
+        s.spacing.interact_size.y = 32.0;
+        s.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
         s.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
         s.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(24.0));
     });
 }
 
-fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Frame::none()
-        .fill(pal().card)
-        .rounding(Rounding::same(16.0))
-        .inner_margin(vec2(18.0, 16.0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        })
-        .inner
+pub(crate) fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    crate::kit::card(ui, add)
 }
 
-fn section(ui: &mut Ui, title: &str, sub: &str) {
-    ui.label(RichText::new(title).size(16.0).strong());
-    if !sub.is_empty() {
-        ui.label(RichText::new(sub).color(pal().muted).size(13.0));
-    }
-    ui.add_space(4.0);
+pub(crate) fn section(ui: &mut Ui, title: &str, sub: &str) {
+    crate::kit::card_header(ui, title, sub);
 }
 
 fn status_pill(ui: &mut Ui, label: &str, state: Option<bool>, detail: &str) {
-    let (c, t) = match state {
-        Some(true) => (pal().green, "Running"),
-        Some(false) => (pal().red, "Not running"),
-        None => (pal().muted, "Checking…"),
+    use crate::kit::BadgeVariant as B;
+    let (t, v) = match state {
+        Some(true) => ("Running", B::Success),
+        Some(false) => ("Not running", B::Destructive),
+        None => ("Checking…", B::Secondary),
     };
     card(ui, |ui| {
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-            ui.painter().circle_filled(r.center(), 5.0, c);
             ui.label(RichText::new(label).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(t).color(c));
+                crate::kit::badge(ui, t, v);
             });
         });
         ui.label(RichText::new(detail).color(pal().muted).size(12.5));
     });
 }
 
-fn stat(ui: &mut Ui, value: String, label: &str, color: Color32) {
-    card(ui, |ui| {
-        ui.label(RichText::new(value).size(26.0).strong().color(color));
+/// Status dot + label on one line (green running, red not running, grey unknown/off).
+fn dot_label(ui: &mut Ui, state: Option<bool>, label: &str) {
+    let c = match state {
+        Some(true) => pal().green,
+        Some(false) => pal().red,
+        None => pal().muted.gamma_multiply(0.6),
+    };
+    let tip = match state {
+        Some(true) => "Running",
+        Some(false) => "Not running",
+        None => "Off or checking",
+    };
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
+        ui.painter().circle_filled(r.center(), 3.5, c);
+        ui.label(RichText::new(label).size(14.0).color(pal().text));
+    })
+    .response
+    .on_hover_text(tip);
+}
+
+fn small_heading(ui: &mut Ui, t: &str) {
+    ui.label(RichText::new(t).size(13.0).color(pal().muted));
+    ui.add_space(8.0);
+}
+
+fn big_number(ui: &mut Ui, value: String, label: &str, color: Color32) {
+    ui.vertical(|ui| {
+        ui.label(RichText::new(value).size(26.0).color(color));
         ui.label(RichText::new(label).color(pal().muted).size(12.5));
     });
 }
 
-/// iOS-style switch. Returns true when flipped.
-fn switch(ui: &mut Ui, on: &mut bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
-    if resp.clicked() {
-        *on = !*on;
-    }
-    let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.15);
-    let p = ui.painter();
-    let bg = if *on { pal().green } else { pal().frost(70) };
-    p.rect_filled(rect, 12.0, bg);
-    let x = egui::lerp((rect.left() + 12.0)..=(rect.right() - 12.0), t);
-    p.circle_filled(pos2(x, rect.center().y), 9.5, Color32::WHITE);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+/// Rust/UI switch. Returns true when flipped.
+pub(crate) fn switch(ui: &mut Ui, on: &mut bool) -> bool {
+    crate::kit::switch(ui, on).clicked()
 }
 
 /// A labelled switch row. Returns true when flipped.
-fn switch_row(ui: &mut Ui, on: &mut bool, title: &str, sub: &str) -> bool {
+pub(crate) fn switch_row(ui: &mut Ui, on: &mut bool, title: &str, sub: &str) -> bool {
     let mut flipped = false;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
@@ -271,18 +262,18 @@ fn switch_row(ui: &mut Ui, on: &mut bool, title: &str, sub: &str) -> bool {
     flipped
 }
 
-fn primary(ui: &mut Ui, text: &str) -> bool {
-    ui.add(
-        egui::Button::new(RichText::new(text).color(pal().on_primary).strong())
-            .fill(pal().primary)
-            .rounding(Rounding::same(999.0)),
-    )
-    .clicked()
+pub(crate) fn primary(ui: &mut Ui, text: &str) -> bool {
+    crate::kit::button_ex(ui, text, crate::kit::Variant::Default, crate::kit::Size::Md, ui.is_enabled()).clicked()
+}
+
+/// Outline button (Rust/UI `ButtonVariant::Outline`).
+pub(crate) fn outline(ui: &mut Ui, text: &str) -> bool {
+    crate::kit::button(ui, text, crate::kit::Variant::Outline)
 }
 
 fn model_combo(ui: &mut Ui, id: &str, value: &mut String, models: &[String], allow_same: bool) {
     let shown = if value.is_empty() { "Same as text model".to_string() } else { value.clone() };
-    egui::ComboBox::from_id_salt(id).width(280.0).selected_text(shown).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).width(316.0).selected_text(shown).show_ui(ui, |ui| {
         if allow_same {
             ui.selectable_value(value, String::new(), "Same as text model");
         }
@@ -294,7 +285,7 @@ fn model_combo(ui: &mut Ui, id: &str, value: &mut String, models: &[String], all
         }
     });
     if !value.is_empty() && !models.is_empty() && !models.contains(value) {
-        ui.label(RichText::new(format!("⚠ '{value}' is not pulled. Run: ollama pull {value}")).color(pal().amber).size(12.5));
+        ui.label(RichText::new(format!("'{value}' is not downloaded. Run: ollama pull {value}")).color(pal().amber).size(12.5));
     }
 }
 
@@ -397,27 +388,6 @@ impl Dashboard {
         }
     }
 
-    fn features(&mut self, ui: &mut Ui) {
-        card(ui, |ui| {
-            section(ui, "Features", "Switch things on or off. Changes apply instantly.");
-            let mut changed = false;
-            changed |= switch_row(ui, &mut self.edit.memory_enabled, "Memory",
-                "Remember what Lizi sees and what you approve, for more relevant answers");
-            ui.separator();
-            changed |= switch_row(ui, &mut self.edit.voice_enabled, "Voice",
-                &format!("{} to talk to Lizi (restart Lizi to start/stop the speech engine)", self.saved.voice_hotkey));
-            ui.separator();
-            changed |= switch_row(ui, &mut self.edit.tasks_enabled, "Tasks",
-                "Voice commands that do things: open apps, files, volume, timers…");
-            ui.separator();
-            changed |= switch_row(ui, &mut self.edit.explain_replies, "Explain before replying",
-                "Shows \"They: …\" so replies are more accurate (≈0.2 s slower)");
-            if changed {
-                self.save_switches();
-            }
-        });
-    }
-
     fn memory_page(&mut self, ui: &mut Ui) {
         if self.mem_loaded.map_or(true, |t| t.elapsed() > Duration::from_secs(3)) {
             let kind = (!self.mem_kind.is_empty()).then_some(self.mem_kind.as_str());
@@ -428,7 +398,7 @@ impl Dashboard {
             ui.heading("Memory");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.confirm_clear {
-                    if ui.button(RichText::new("Yes, delete all").color(pal().red)).clicked() {
+                    if crate::kit::button(ui, "Yes, delete all", crate::kit::Variant::Destructive) {
                         match crate::memory::clear() {
                             Ok(()) => self.toast("Memory cleared", true),
                             Err(e) => self.toast(format!("Could not clear: {e}"), false),
@@ -436,13 +406,13 @@ impl Dashboard {
                         self.confirm_clear = false;
                         self.mem_loaded = None;
                     }
-                    if ui.button("Keep").clicked() {
+                    if outline(ui, "Keep") {
                         self.confirm_clear = false;
                     }
-                } else if ui.button("Clear all").clicked() {
+                } else if outline(ui, "Clear all") {
                     self.confirm_clear = true;
                 }
-                if ui.button("Open folder").clicked() {
+                if outline(ui, "Open folder") {
                     if let Some(d) = crate::memory::path().parent() {
                         let _ = platform::open_file(d);
                     }
@@ -459,15 +429,14 @@ impl Dashboard {
         });
 
         ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.mem_filter).hint_text("Search memories…").desired_width(220.0));
+            let r = crate::kit::input(ui, "mem_search", &mut self.mem_filter, "Search memories…", 240.0);
             if r.changed() {
                 self.mem_loaded = None;
             }
-            for (k, name) in [("", "All"), ("reply", "Replies"), ("chat", "Chats"), ("screen", "Screens"), ("fix", "Fixes"), ("task", "Tasks")] {
-                if ui.selectable_label(self.mem_kind == k, name).clicked() {
-                    self.mem_kind = k.to_string();
-                    self.mem_loaded = None;
-                }
+            let items = [("", "All"), ("reply", "Replies"), ("chat", "Chats"), ("screen", "Screens"), ("fix", "Fixes"), ("task", "Tasks")]
+                .map(|(k, n)| (k.to_string(), n));
+            if crate::kit::tabs(ui, &mut self.mem_kind, &items) {
+                self.mem_loaded = None;
             }
         });
 
@@ -518,68 +487,75 @@ impl Dashboard {
 
     fn overview(&mut self, ui: &mut Ui) {
         let st = self.status.lock().unwrap().clone();
+        ui.set_max_width(640.0);
         ui.heading("Overview");
-        ui.label(RichText::new("Everything runs on this laptop. Nothing is sent to the internet.").color(pal().muted));
-        ui.add_space(6.0);
+        ui.label(RichText::new("Everything runs on this laptop.").color(pal().muted));
+        ui.add_space(18.0);
 
-        self.features(ui);
-        ui.columns(3, |c| {
-            status_pill(&mut c[0], "Ollama", st.ollama, &format!("{} models installed", st.models.len()));
-            status_pill(&mut c[1], "Whisper (voice)", st.whisper, &format!("127.0.0.1:{}", config::WHISPER_PORT));
-            status_pill(&mut c[2], "Lizi", Some(platform::own_hwnd().is_some()), "tray app with shortcuts");
+        // Status: one quiet line of dots.
+        ui.horizontal(|ui| {
+            let n = st.models.len();
+            dot_label(ui, st.ollama, &format!("{} · {n} model{}", config::engine_name(&self.saved.engine), if n == 1 { "" } else { "s" }));
+            ui.add_space(22.0);
+            dot_label(ui, if self.saved.voice_enabled { st.whisper } else { None }, if self.saved.voice_enabled { "Voice" } else { "Voice off" });
+            ui.add_space(22.0);
+            dot_label(ui, Some(platform::own_hwnd().is_some()), "Lizi");
         });
+        ui.add_space(28.0);
 
+        // Speed: three numbers and the chart.
         let totals: Vec<f64> = self.runs.iter().map(|r| r.total_ms).collect();
         let under = totals.iter().filter(|t| **t < TARGET_MS).count();
         let pct = if totals.is_empty() { 0.0 } else { under as f64 * 100.0 / totals.len() as f64 };
         let p50 = percentile(totals.clone(), 0.5);
-        let p95 = percentile(totals.clone(), 0.95);
         let col = |ms: f64| if ms < TARGET_MS { pal().green } else { pal().amber };
-
-        ui.add_space(4.0);
-        ui.columns(4, |c| {
-            stat(&mut c[0], format!("{}", totals.len()), "runs", pal().text);
-            stat(&mut c[1], format!("{:.2} s", p50 / 1000.0), "median (p50)", col(p50));
-            stat(&mut c[2], format!("{:.2} s", p95 / 1000.0), "p95", col(p95));
-            stat(&mut c[3], format!("{pct:.0}%"), "under 1.5 s", if pct >= 80.0 { pal().green } else { pal().amber });
+        small_heading(ui, "Speed");
+        ui.horizontal(|ui| {
+            let empty = totals.is_empty();
+            big_number(ui, if empty { "–".into() } else { format!("{:.2} s", p50 / 1000.0) }, "typical reply", if empty { pal().muted } else { col(p50) });
+            ui.add_space(44.0);
+            big_number(ui, if empty { "–".into() } else { format!("{pct:.0}%") }, "under 1.5 s", if empty { pal().muted } else if pct >= 80.0 { pal().green } else { pal().amber });
+            ui.add_space(44.0);
+            big_number(ui, totals.len().to_string(), "runs", pal().text);
         });
+        ui.add_space(12.0);
+        self.chart(ui);
+        ui.add_space(30.0);
 
-        ui.add_space(4.0);
-        card(ui, |ui| {
-            section(ui, "Last 40 runs", "Total time per run. The line is the 1.5 s target.");
-            self.chart(ui);
-        });
-
-        ui.add_space(4.0);
-        card(ui, |ui| {
-            section(ui, "By task", "");
-            let mut tasks: Vec<String> = self.runs.iter().map(|r| r.task.clone()).collect();
-            tasks.sort();
-            tasks.dedup();
-            egui::Grid::new("bytask").num_columns(4).spacing(vec2(28.0, 8.0)).show(ui, |ui| {
-                for h in ["Task", "Runs", "Median", "Fastest"] {
-                    ui.label(RichText::new(h).color(pal().muted).size(12.5));
-                }
-                ui.end_row();
-                for t in tasks {
-                    let v: Vec<f64> = self.runs.iter().filter(|r| r.task == t).map(|r| r.total_ms).collect();
-                    let med = percentile(v.clone(), 0.5);
-                    let min = v.iter().cloned().fold(f64::MAX, f64::min);
-                    ui.label(&t);
-                    ui.label(v.len().to_string());
-                    ui.label(RichText::new(format!("{:.2} s", med / 1000.0)).color(col(med)));
-                    ui.label(format!("{:.2} s", min / 1000.0));
-                    ui.end_row();
-                }
+        // Features: one line each; details on hover.
+        small_heading(ui, "Features");
+        let mut changed = false;
+        let voice_tip = format!("{} to talk to Lizi. Restart Lizi to start or stop the speech engine.", self.saved.voice_hotkey);
+        for (on, name, tip) in [
+            (&mut self.edit.memory_enabled, "Memory", "Remember what Lizi sees and what you approve, for more relevant answers"),
+            (&mut self.edit.voice_enabled, "Voice", voice_tip.as_str()),
+            (&mut self.edit.tasks_enabled, "Tasks", "Voice commands that do things: open apps, files, volume, timers"),
+            (&mut self.edit.explain_replies, "Explain before replying", "Shows \"They: …\" so replies are more accurate (about 0.2 s slower)"),
+        ] {
+            ui.horizontal(|ui| {
+                ui.set_min_height(38.0);
+                ui.label(RichText::new(name).size(14.5)).on_hover_text(tip);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    changed |= switch(ui, on);
+                });
             });
-        });
+        }
+        if changed {
+            self.save_switches();
+        }
+        ui.add_space(24.0);
+        if crate::kit::button_ex(ui, "Run setup again", crate::kit::Variant::Ghost, crate::kit::Size::Sm, true).clicked() {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).arg("--onboarding").spawn();
+            }
+        }
     }
 
     fn chart(&self, ui: &mut Ui) {
         let runs: Vec<&Run> = self.runs.iter().rev().take(40).collect::<Vec<_>>().into_iter().rev().collect();
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 170.0), Sense::hover());
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(rect, 10.0, pal().field);
+        p.rect_filled(rect, 10.0, pal().field.gamma_multiply(0.6));
         if runs.is_empty() {
             p.text(rect.center(), egui::Align2::CENTER_CENTER, "No runs yet. Press your shortcut in any app.", egui::FontId::proportional(13.0), pal().muted);
             return;
@@ -620,7 +596,7 @@ impl Dashboard {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if rec { "Cancel" } else { "Change" };
-                if ui.button(label).clicked() {
+                if outline(ui, label) {
                     self.recording = if rec { None } else { Some(which) };
                 }
                 let value = match which {
@@ -702,7 +678,24 @@ impl Dashboard {
     fn models(&mut self, ui: &mut Ui) {
         let models = self.status.lock().unwrap().models.clone();
         ui.heading("Models");
-        ui.label(RichText::new("All models run in Ollama on this laptop. On a 6 GB GPU, keep them small.").color(pal().muted));
+        ui.label(RichText::new("Models run in your local AI engine. On a 6 GB GPU, keep them small.").color(pal().muted));
+        card(ui, |ui| {
+            section(ui, "AI engine", "Which app runs your models, and where (host:port).");
+            let items: Vec<(String, &str)> = config::ENGINES.iter().map(|(k, n, _)| (k.to_string(), *n)).collect();
+            if crate::kit::tabs(ui, &mut self.edit.engine, &items) {
+                if let Some((_, _, url)) = config::ENGINES.iter().find(|e| e.0 == self.edit.engine) {
+                    self.edit.llm_url = url.to_string();
+                }
+            }
+            ui.add_space(10.0);
+            crate::kit::input(ui, "llm_url", &mut self.edit.llm_url, "http://127.0.0.1:11434", 340.0);
+            if let Some(p) = config::url_problem(&self.edit.llm_url) {
+                ui.label(RichText::new(p.to_string()).color(pal().amber).size(12.5));
+            }
+            if self.edit.engine != self.saved.engine || self.edit.llm_url != self.saved.llm_url {
+                ui.label(RichText::new("Save & apply, then the model lists below refresh from the new engine.").color(pal().muted).size(12.5));
+            }
+        });
         card(ui, |ui| {
             section(ui, "Text model", "Terminal fixes, replies and suggestions. Fastest on your RTX 3050: qwen3:1.7b (≈1.0 s).");
             model_combo(ui, "text", &mut self.edit.text_model, &models, false);
@@ -723,7 +716,14 @@ impl Dashboard {
         let whisper = self.status.lock().unwrap().whisper;
         ui.heading("Voice");
         ui.label(RichText::new("Speech-to-text runs in whisper.cpp on this laptop. Audio is never saved.").color(pal().muted));
-        status_pill(ui, "Whisper server", whisper, "Started automatically from the drishti-rs\\whisper folder (run setup.bat once).");
+        status_pill(ui, "Whisper server", whisper, "Started automatically from the whisper folder when the address is local (run setup.bat once).");
+        card(ui, |ui| {
+            section(ui, "Speech server address", "whisper.cpp server (host:port). Restart Lizi after changing it.");
+            crate::kit::input(ui, "whisper_url", &mut self.edit.whisper_url, "http://127.0.0.1:8178", 340.0);
+            if let Some(p) = config::url_problem(&self.edit.whisper_url) {
+                ui.label(RichText::new(p.to_string()).color(pal().amber).size(12.5));
+            }
+        });
         card(ui, |ui| {
             section(ui, "Language", "Auto handles English, Hindi and Hinglish. A fixed language is slightly faster.");
             egui::ComboBox::from_id_salt("lang").width(200.0).selected_text(match self.edit.whisper_lang.as_str() {
@@ -748,18 +748,24 @@ impl Dashboard {
         ui.heading("Appearance");
         card(ui, |ui| {
             section(ui, "Theme", "Night matches the Lizi website: a black island on a night-sky card.");
-            ui.horizontal(|ui| {
-                for (key, name) in [("dark", "Night"), ("light", "Day")] {
-                    if ui.selectable_label(self.edit.theme == key, name).clicked() && self.edit.theme != key {
-                        self.edit.theme = key.into();
-                        let mut s = self.saved.clone();
-                        s.theme = key.into();
-                        if settings::save(&s).is_ok() {
-                            self.saved.theme = key.into();
-                            self.toast("Theme applied", true);
-                        }
-                    }
+            let items = [("dark".to_string(), "Night"), ("light".to_string(), "Day")];
+            if crate::kit::tabs(ui, &mut self.edit.theme, &items) {
+                let mut s = self.saved.clone();
+                s.theme = self.edit.theme.clone();
+                if settings::save(&s).is_ok() {
+                    self.saved.theme = s.theme;
+                    self.toast("Theme applied", true);
                 }
+            }
+        });
+        card(ui, |ui| {
+            section(ui, "Hide replies automatically", "The card closes after this many seconds without you touching it. Hovering or typing restarts the count.");
+            ui.horizontal(|ui| {
+                let mut v = self.edit.auto_hide_secs as f32;
+                ui.add(egui::Slider::new(&mut v, 0.0..=60.0).step_by(1.0).show_value(false));
+                self.edit.auto_hide_secs = v as u32;
+                let t = if self.edit.auto_hide_secs == 0 { "Never".to_string() } else { format!("{} s", self.edit.auto_hide_secs) };
+                ui.label(RichText::new(t).strong());
             });
         });
         card(ui, |ui| {
@@ -789,7 +795,7 @@ impl Dashboard {
         ui.horizontal(|ui| {
             ui.heading("History");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Open metrics.csv").clicked() {
+                if outline(ui, "Open metrics.csv") {
                     let _ = platform::open_file(&metrics::path());
                 }
             });
@@ -836,7 +842,7 @@ impl Dashboard {
         card(ui, |ui| {
             section(ui, "Memory", "Stored only on this laptop. See, search and delete it on the Memory page.");
             ui.label(RichText::new("Never stored: password managers, banking / UPI apps, private windows. Long numbers (OTPs, phones, cards) are removed.").color(pal().muted).size(12.5));
-            if ui.button("Open Memory page").clicked() {
+            if outline(ui, "Open Memory page") {
                 self.tab = Tab::Memory;
             }
         });
@@ -844,7 +850,7 @@ impl Dashboard {
             section(ui, "Prove it in the demo", "");
             for line in [
                 "Turn on airplane mode and run all tasks: they still work.",
-                "Resource Monitor → Network: lizi.exe and ollama.exe send nothing outside.",
+                "Resource Monitor > Network: lizi.exe and ollama.exe send nothing outside.",
                 "netstat -ano | findstr 11434 shows Ollama on 127.0.0.1 only.",
             ] {
                 ui.label(format!("•  {line}"));
@@ -853,10 +859,10 @@ impl Dashboard {
         card(ui, |ui| {
             section(ui, "Files", "");
             ui.horizontal(|ui| {
-                if ui.button("Open settings.json").clicked() {
+                if outline(ui, "Open settings.json") {
                     let _ = platform::open_file(&settings::path());
                 }
-                if ui.button("Open metrics.csv").clicked() {
+                if outline(ui, "Open metrics.csv") {
                     let _ = platform::open_file(&metrics::path());
                 }
             });
@@ -877,7 +883,7 @@ impl eframe::App for Dashboard {
         egui::SidePanel::left("nav")
             .exact_width(210.0)
             .resizable(false)
-            .frame(egui::Frame::none().fill(pal().side).inner_margin(vec2(14.0, 18.0)))
+            .frame(egui::Frame::none().fill(pal().side).stroke(egui::Stroke::new(1.0_f32, pal().border)).inner_margin(vec2(12.0, 18.0)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
@@ -896,12 +902,7 @@ impl eframe::App for Dashboard {
                     (Tab::History, "History"),
                     (Tab::Privacy, "Privacy"),
                 ] {
-                    let sel = self.tab == t;
-                    let b = egui::Button::new(RichText::new(name).size(15.0).color(if sel { pal().text } else { pal().muted }))
-                        .fill(if sel { pal().frost(22) } else { Color32::TRANSPARENT })
-                        .rounding(Rounding::same(10.0))
-                        .min_size(vec2(182.0, 36.0));
-                    if ui.add(b).clicked() {
+                    if crate::kit::nav_item(ui, name, self.tab == t) {
                         self.tab = t;
                         self.recording = None;
                     }
@@ -916,7 +917,7 @@ impl eframe::App for Dashboard {
         let settings_tab = matches!(self.tab, Tab::Shortcuts | Tab::Models | Tab::Voice | Tab::Appearance);
         if settings_tab || self.toast.is_some() {
             egui::TopBottomPanel::bottom("savebar")
-                .frame(egui::Frame::none().fill(pal().side).inner_margin(vec2(20.0, 10.0)))
+                .frame(egui::Frame::none().fill(pal().bg).stroke(egui::Stroke::new(1.0_f32, pal().border)).inner_margin(vec2(20.0, 10.0)))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         if let Some((m, ok, t)) = &self.toast {
@@ -931,14 +932,14 @@ impl eframe::App for Dashboard {
                                         self.save();
                                     }
                                 });
-                                if dirty && ui.button("Discard").clicked() {
+                                if dirty && crate::kit::button(ui, "Discard", crate::kit::Variant::Ghost) {
                                     self.edit = self.saved.clone();
                                 }
-                                if ui.button("Reset to defaults").clicked() {
+                                if outline(ui, "Reset to defaults") {
                                     self.edit = Settings::default();
                                 }
                                 if dirty {
-                                    ui.label(RichText::new("Unsaved changes").color(pal().amber));
+                                    crate::kit::badge(ui, "Unsaved changes", crate::kit::BadgeVariant::Warning);
                                 }
                             });
                         }

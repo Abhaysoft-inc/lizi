@@ -12,9 +12,11 @@ mod demo;
 mod fonts;
 mod hotkey;
 mod icons;
+mod kit;
 mod llm;
 mod memory;
 mod metrics;
+mod onboarding;
 mod pipeline;
 mod platform;
 mod prompts;
@@ -41,10 +43,22 @@ fn main() -> eframe::Result<()> {
     if std::env::args().any(|a| a == "--dashboard") {
         return dashboard::run();
     }
+    // `lizi.exe --onboarding`: the setup wizard.
+    if std::env::args().any(|a| a == "--onboarding") {
+        return onboarding::run();
+    }
     // Only one tray app at a time: a second launch just opens the Dashboard.
     if platform::own_hwnd().is_some() {
         platform::open_dashboard();
         return Ok(());
+    }
+    // First run: show the setup wizard (its own window/process) and wait for it.
+    let first_run = !settings::get().onboarded && std::env::var("LIZI_DEMO").is_err();
+    if first_run {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).arg("--onboarding").status();
+        }
+        settings::reload();
     }
 
     // Local speech-to-text server, if a `whisper` folder is set up (see README → Voice).
@@ -129,14 +143,25 @@ fn main() -> eframe::Result<()> {
 
             // Show the "ready" pill at launch, at the top of the screen.
             shared.set(demo.unwrap_or_else(|| {
-                Phase::Banner(std::time::Instant::now() + std::time::Duration::from_secs(4))
+                // Right after setup, stay a little longer so it's easy to spot.
+                let secs = if first_run { 7 } else { 4 };
+                Phase::Banner(std::time::Instant::now() + std::time::Duration::from_secs(secs))
             }));
             {
+                // The window may not exist for a moment after start (slow GPU init),
+                // so keep trying until it does, then show it top-centre.
                 let ctx = cc.egui_ctx.clone();
                 std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(300));
-                    platform::show_popup();
-                    ctx.request_repaint();
+                    for _ in 0..50 {
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        ctx.request_repaint();
+                        if platform::own_hwnd().is_some() {
+                            std::thread::sleep(std::time::Duration::from_millis(150));
+                            platform::show_popup();
+                            ctx.request_repaint();
+                            return;
+                        }
+                    }
                 });
             }
             Ok(Box::new(ui::App::new(shared, &cc.egui_ctx, tray)))
