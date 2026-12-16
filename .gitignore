@@ -1,3 +1,5 @@
 target/
 metrics.csv
 whisper/
+dist/
+ci-cache/
