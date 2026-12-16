@@ -37,7 +37,7 @@ pub struct Settings {
     pub tasks_enabled: bool,
     /// Replies first explain what the other person said ("They: …"). More accurate, ~0.2 s slower.
     pub explain_replies: bool,
-    /// "dark" (cozy cocoa) or "light" (peach), both from Lizi's icon.
+    /// "dark" (Night, the website look) or "light" (Day).
     pub theme: String,
 }
 

@@ -119,7 +119,7 @@ fn paint_glass(ui: &Ui, rect: Rect, radius: f32) {
         }
     }
     p.add(egui::Shape::mesh(mesh));
-    p.rect_stroke(rect, radius, Stroke::new(1.0_f32, if pal().dark { Color32::from_white_alpha(34) } else { Color32::from_rgba_unmultiplied(214, 150, 120, 150) }));
+    p.rect_stroke(rect, radius, Stroke::new(1.0_f32, if pal().dark { Color32::from_white_alpha(28) } else { Color32::from_black_alpha(46) }));
     // Bright top edge, like light hitting glass.
     p.line_segment(
         [pos2(rect.min.x + radius, rect.min.y + 0.5), pos2(rect.max.x - radius, rect.min.y + 0.5)],
@@ -127,15 +127,15 @@ fn paint_glass(ui: &Ui, rect: Rect, radius: f32) {
     );
 }
 
-/// Preview only (LIZI_DEMO_BG): a calm backdrop in Lizi's colours behind the island,
-/// so screenshots show the glass without a busy wallpaper.
+/// Preview only (LIZI_DEMO_BG): a calm night-sky backdrop (the website's card) behind
+/// the island, so screenshots show the glass without a busy wallpaper.
 fn paint_demo_wallpaper(ctx: &egui::Context) {
     let p = ctx.layer_painter(egui::LayerId::background());
     let r = ctx.screen_rect();
     let (top, bottom, glow) = if pal().dark {
-        (Color32::from_rgb(30, 21, 19), Color32::from_rgb(58, 38, 33), (248, 196, 168))
+        (Color32::from_rgb(29, 38, 56), Color32::from_rgb(8, 9, 13), (96, 126, 190))
     } else {
-        (Color32::from_rgb(252, 244, 236), Color32::from_rgb(246, 214, 196), (255, 255, 255))
+        (Color32::from_rgb(246, 248, 252), Color32::from_rgb(214, 222, 238), (255, 255, 255))
     };
     let mut mesh = egui::epaint::Mesh::default();
     mesh.colored_vertex(r.left_top(), top);
@@ -198,7 +198,7 @@ fn voice_bars(ui: &mut Ui, level: f32) {
         let h = (rect.height() * amp * k).max(3.0);
         let x = rect.min.x + 4.0 + i as f32 * 9.0;
         let r = Rect::from_center_size(pos2(x, rect.center().y), vec2(4.0, h));
-        ui.painter().rect_filled(r, 2.0, pal().red.linear_multiply(0.9));
+        ui.painter().rect_filled(r, 2.0, pal().text.linear_multiply(0.9));
     }
 }
 

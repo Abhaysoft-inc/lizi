@@ -48,23 +48,23 @@ Built in Rust for the Kaya hackathon (PS4: *A private AI helper that sees your s
 - Live status and your timing stats (p50, p95, % under 1.5 s)
 - On/off switches for Memory, Voice, Tasks and "Explain before replying"
 - Shortcuts (click Change and press the keys), models, voice settings
-- Theme (cozy dark or cozy light) and glass opacity
+- Theme (Night or Day) and glass opacity
 - A memory viewer with search and delete, and run history
 
 | Overview | Memory |
 |---|---|
 | ![Dashboard overview](docs/dashboard.png) | ![Memory page](docs/memory.png) |
 
-**Themes:** colours come from the icon. Cozy dark is the default and cozy light is one click away in Dashboard → Appearance.
+**Themes:** the look matches the Lizi website: a black island, white ink and buttons, a night-sky card. Night is the default and Day is one click away in Dashboard → Appearance.
 
-![Cozy dark and cozy light](docs/themes.png)
+![Night and Day](docs/themes.png)
 
 ## Quick start (Windows)
 
 You need **Rust** (with Visual Studio Build Tools → "Desktop development with C++") and **[Ollama](https://ollama.com)**.
 
 1. Double-click **`setup.bat`** once. It pulls the models, downloads whisper.cpp and the speech model into `whisper\`, and builds the app.
-2. Double-click **`run.bat`**. Lizi starts in the tray (the cat under **^**).
+2. Double-click **`run.bat`**. Lizi starts in the tray (the little black island with two eyes, under **^**).
 3. Wait about 10 s for the models to load, then press **Ctrl+Shift+Space** in any app.
 
 | Keys | Does |
@@ -141,7 +141,7 @@ src/
   actions.rs     paste / run / save xlsx / copy (on approve only)
   ui.rs          the island (egui)
   dashboard.rs   Dashboard window (lizi.exe --dashboard)
-  theme.rs       colours from the icon (cozy dark / cozy light)
+  theme.rs       colours from the website (Night / Day)
   settings.rs    settings.json load/save and live reload
   platform/win.rs  Win32 + WinRT: hotkeys, capture, OCR, focus, key input
 ```

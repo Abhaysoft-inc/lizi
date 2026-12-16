@@ -747,9 +747,9 @@ impl Dashboard {
     fn appearance(&mut self, ui: &mut Ui) {
         ui.heading("Appearance");
         card(ui, |ui| {
-            section(ui, "Theme", "Colours come from Lizi's icon.");
+            section(ui, "Theme", "Night matches the Lizi website: a black island on a night-sky card.");
             ui.horizontal(|ui| {
-                for (key, name) in [("dark", "Cozy dark"), ("light", "Cozy light (peach)")] {
+                for (key, name) in [("dark", "Night"), ("light", "Day")] {
                     if ui.selectable_label(self.edit.theme == key, name).clicked() && self.edit.theme != key {
                         self.edit.theme = key.into();
                         let mut s = self.saved.clone();
@@ -898,7 +898,7 @@ impl eframe::App for Dashboard {
                 ] {
                     let sel = self.tab == t;
                     let b = egui::Button::new(RichText::new(name).size(15.0).color(if sel { pal().text } else { pal().muted }))
-                        .fill(if sel { pal().card } else { Color32::TRANSPARENT })
+                        .fill(if sel { pal().frost(22) } else { Color32::TRANSPARENT })
                         .rounding(Rounding::same(10.0))
                         .min_size(vec2(182.0, 36.0));
                     if ui.add(b).clicked() {
