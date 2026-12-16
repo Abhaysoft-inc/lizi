@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 pub enum AppHint {
     Terminal,
     Pdf,
+    Spreadsheet,
     Chat,
     Email,
     Form,
@@ -26,6 +27,8 @@ const TERMINALS: &[&str] = &[
     "code.exe", // VS Code integrated terminal
 ];
 const PDF_APPS: &[&str] = &["acrord32.exe", "acrobat.exe", "sumatrapdf.exe", "foxitpdfreader.exe"];
+const SPREADSHEET_APPS: &[&str] = &["excel.exe", "et.exe", "scalc.exe"];
+const SPREADSHEET_TITLES: &[&str] = &["google sheets", "microsoft excel", "libreoffice calc", ".xlsx", ".csv"];
 const CHAT_APPS: &[&str] = &[
     "whatsapp.exe",
     "whatsapp.root.exe",
@@ -61,6 +64,8 @@ pub fn app_hint(process: &str, title: &str) -> AppHint {
         AppHint::Terminal
     } else if t.contains(".pdf") || t.ends_with(" pdf") || t.contains(" pdf ") || PDF_APPS.contains(&process) {
         AppHint::Pdf
+    } else if SPREADSHEET_APPS.contains(&process) || SPREADSHEET_TITLES.iter().any(|k| t.contains(k)) {
+        AppHint::Spreadsheet
     } else if EMAIL_APPS.contains(&process) || EMAIL_TITLES.iter().any(|k| t.contains(k)) {
         AppHint::Email
     } else if CHAT_APPS.contains(&process) || CHAT_TITLES.iter().any(|k| t.contains(k)) {
@@ -112,15 +117,16 @@ pub fn has_error(text: &str) -> bool {
 pub fn has_form(text: &str) -> bool {
     let low = text.to_lowercase();
     let mut score = 0usize;
-    for strong in ["your answer", "indicates required question", "clear form", "choose an option"] {
+    for strong in ["your answer", "indicates required question", "clear form", "choose an option", "select an option"] {
         if low.contains(strong) {
             score += 2;
         }
     }
     for cue in [
-        "full name", "first name", "last name", "email", "phone", "mobile",
-        "address", "college", "university", "github", "linkedin", "portfolio",
-        "team name", "project title", "submit", "required", "pin code", "zip code",
+        "full name", "first name", "last name", "name *", "name:", "email", "phone", "mobile",
+        "address", "college", "university", "branch", "roll no", "roll number", "github",
+        "linkedin", "portfolio", "team name", "project title", "submit", "register",
+        "required", "pin code", "zip code", "enter your", "type here",
     ] {
         if low.contains(cue) {
             score += 1;
@@ -201,6 +207,7 @@ pub fn route(hint: AppHint, text: &str, words: usize, min_words: usize, request:
     match hint {
         AppHint::Terminal if has_error(text) => Task::TerminalFix,
         AppHint::Pdf => Task::Table,
+        AppHint::Spreadsheet => Task::Spreadsheet,
         AppHint::Chat | AppHint::Email => Task::Reply,
         AppHint::Form => Task::FormFill,
         _ if has_form(text) => Task::FormFill,
@@ -220,6 +227,8 @@ mod tests {
         assert_eq!(route(h, "ModuleNotFoundError: No module named 'x'", 50, 20, None), Task::TerminalFix);
         assert_eq!(route(h, "PS C:\\> ls", 50, 20, None), Task::Generic);
         assert_eq!(app_hint("msedge.exe", "annual_report.pdf - Edge"), AppHint::Pdf);
+        assert_eq!(app_hint("excel.exe", "Book1 - Excel"), AppHint::Spreadsheet);
+        assert_eq!(route(AppHint::Spreadsheet, "A1 B1 #VALUE!", 30, 20, None), Task::Spreadsheet);
         assert_eq!(app_hint("chrome.exe", "(3) WhatsApp - Chrome"), AppHint::Chat);
         assert_eq!(app_hint("chrome.exe", "Inbox - Gmail"), AppHint::Email);
         assert_eq!(app_hint("chrome.exe", "Hackathon Registration - Google Forms"), AppHint::Form);

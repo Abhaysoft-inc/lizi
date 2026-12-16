@@ -59,8 +59,8 @@ pub fn url_problem(url: &str) -> Option<String> {
 
 /// Hard timeout for one model call.
 pub const LLM_TIMEOUT_SECS: u64 = 20;
-/// Small context = less VRAM and faster prompt processing on a 6 GB card.
-pub const NUM_CTX: u32 = 4096;
+/// Compact context = half the KV cache VRAM and faster prompt processing on 4-6 GB GPUs.
+pub const NUM_CTX: u32 = 2048;
 
 /// If OCR finds fewer words than this, fall back to the vision model.
 pub fn min_ocr_words() -> usize {
@@ -70,8 +70,8 @@ pub fn min_ocr_words() -> usize {
 pub const TERMINAL_CROP_BOTTOM: f32 = 0.45;
 /// Max lines of terminal text sent to the model.
 pub const TERMINAL_MAX_LINES: usize = 40;
-/// Max characters of chat / generic text sent to the model.
-pub const TEXT_MAX_CHARS: usize = 3000;
+/// Max characters of chat / generic text sent to the model (compact for <1.5s latency).
+pub const TEXT_MAX_CHARS: usize = 1800;
 /// Vision model input width (smaller = faster).
 pub const VISION_MAX_WIDTH: u32 = 1024;
 

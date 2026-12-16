@@ -77,7 +77,7 @@ impl Default for Settings {
             embed_model: "nomic-embed-text".into(),
             voice_enabled: true,
             tasks_enabled: true,
-            explain_replies: true,
+            explain_replies: false,
             auto_hide_secs: 10,
             theme: "dark".into(),
         }
@@ -121,9 +121,18 @@ fn load_from_disk() -> Settings {
     // One time: the old defaults (stop after 1.0 s of quiet, 12 s max) cut people off
     // between sentences. Raise them unless they were already set longer.
     if raise_old_voice_defaults(&mut s) && path().exists() {
-        let _ = save(&s);
+        let _ = write_disk(&s);
     }
     s
+}
+
+fn write_disk(s: &Settings) -> Result<()> {
+    let p = path();
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(&p, serde_json::to_string_pretty(s)?)?;
+    Ok(())
 }
 
 /// Returns true if it changed anything (then the file is saved once).
@@ -153,11 +162,7 @@ pub fn reload() {
 }
 
 pub fn save(s: &Settings) -> Result<()> {
-    let p = path();
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    std::fs::write(&p, serde_json::to_string_pretty(s)?)?;
+    write_disk(s)?;
     *cell().write().unwrap() = s.clone();
     Ok(())
 }

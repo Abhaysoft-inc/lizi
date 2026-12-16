@@ -184,7 +184,12 @@ pub fn reply_with_mode(
         (prompts::REPLY_FAST, 100)
     };
     let v = llm.chat_json(&model, prompt, &user, None, max)?;
-    let reply = field(&v, "reply");
+    let mut reply = field(&v, "reply");
+    for prefix in ["ME:", "Me:", "me:"] {
+        if let Some(rest) = reply.strip_prefix(prefix) {
+            reply = rest.trim().to_string();
+        }
+    }
     if reply.is_empty() {
         return Err(anyhow!("model gave no reply"));
     }
@@ -206,7 +211,7 @@ fn truncate(s: &str, n: usize) -> String {
 pub fn pdf_summary(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
     let model = config::text_model();
     let user = with_request(ctx, &tail_chars(text, config::TEXT_MAX_CHARS));
-    let v = llm.chat_json(&model, prompts::PDF_SUMMARY, &user, None, 220)?;
+    let v = llm.chat_json(&model, prompts::PDF_SUMMARY, &user, None, 140)?;
     let summary = field(&v, "summary");
     let bullets: Vec<String> = v
         .get("bullets")
@@ -237,6 +242,45 @@ pub fn ask_summary(text: &str) -> Outcome {
     ("Summarize what's on this page?".into(), Action::AskSummary { text: text.to_string() }, "none (asks first)".into())
 }
 
+pub fn spreadsheet(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
+    let model = config::text_model();
+    let user = with_request(ctx, &tail_chars(text, config::TEXT_MAX_CHARS));
+    let v = llm.chat_json(&model, prompts::SPREADSHEET, &user, None, 110)?;
+    let summary = field(&v, "summary");
+    let mut suggestion = field(&v, "suggestion");
+    if suggestion.is_empty() {
+        suggestion = summary.clone();
+    }
+    let summary = if summary.is_empty() { "Spreadsheet help".into() } else { summary };
+    Ok((summary, Action::Copy { text: suggestion }, model))
+}
+
+fn clean_form_fields(raw: Vec<FormField>) -> Vec<FormField> {
+    raw.into_iter()
+        .filter_map(|mut f| {
+            let lbl = f.label.trim().trim_end_matches(['*', ':', '?']).trim();
+            let low_lbl = lbl.to_lowercase();
+            if lbl.is_empty()
+                || matches!(
+                    low_lbl.as_str(),
+                    "submit" | "next" | "back" | "clear form" | "reset" | "cancel" | "register" | "send"
+                )
+            {
+                return None;
+            }
+            let low_val = f.value.trim().to_lowercase();
+            if matches!(
+                low_val.as_str(),
+                "your answer" | "type here" | "enter your answer" | "choose" | "select" | "n/a"
+            ) {
+                f.value.clear();
+            }
+            f.label = lbl.to_string();
+            Some(f)
+        })
+        .collect()
+}
+
 pub fn form_fill(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
     let model = config::text_model();
     let mut prefix = String::new();
@@ -245,9 +289,9 @@ pub fn form_fill(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
         prefix.push_str("\n\n");
     }
     let body = format!("{prefix}{}", with_request(ctx, &tail_chars(text, config::TEXT_MAX_CHARS)));
-    let v = llm.chat_json(&model, prompts::FORM, &body, None, 280)?;
+    let v = llm.chat_json(&model, prompts::FORM, &body, None, 200)?;
     let summary = field(&v, "summary");
-    let fields: Vec<FormField> = v
+    let raw_fields: Vec<FormField> = v
         .get("fields")
         .and_then(|f| f.as_array())
         .map(|arr| {
@@ -260,6 +304,7 @@ pub fn form_fill(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
                 .collect()
         })
         .unwrap_or_default();
+    let fields = clean_form_fields(raw_fields);
     if fields.is_empty() {
         return Err(anyhow!("couldn't detect form fields on screen"));
     }
@@ -302,7 +347,7 @@ pub fn extract_items(text: &str, request: Option<&str>) -> Option<Outcome> {
 pub fn generic(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
     let model = config::text_model();
     let user = with_request(ctx, &tail_chars(text, config::TEXT_MAX_CHARS));
-    let v = llm.chat_json(&model, prompts::GENERIC, &user, None, 130)?;
+    let v = llm.chat_json(&model, prompts::GENERIC, &user, None, 95)?;
     let summary = field(&v, "summary");
     // Not a terminal, so never a runnable command here (Run would paste it into a
     // browser or chat). Anything else becomes text to copy.
@@ -374,7 +419,7 @@ pub fn agent(llm: &Llm, text: &str, app: &str, title: &str, ocr: &OcrOutput, ctx
 
 #[cfg(test)]
 mod tests {
-    use super::windowsify;
+    use super::*;
 
     #[test]
     fn linux_open_becomes_start_process() {
@@ -382,5 +427,17 @@ mod tests {
         assert_eq!(windowsify("open report.pdf"), "Start-Process report.pdf");
         assert_eq!(windowsify("pip install requests"), "pip install requests");
         assert_eq!(windowsify("openssl version"), "openssl version");
+    }
+
+    #[test]
+    fn cleans_form_buttons_and_placeholders() {
+        let cleaned = clean_form_fields(vec![
+            FormField { label: "Full Name *".into(), value: "Abhay".into() },
+            FormField { label: "GitHub".into(), value: "Your answer".into() },
+            FormField { label: "Submit".into(), value: "Submit".into() },
+        ]);
+        assert_eq!(cleaned.len(), 2);
+        assert_eq!(cleaned[0].label, "Full Name");
+        assert_eq!(cleaned[1].value, "");
     }
 }

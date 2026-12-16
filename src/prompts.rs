@@ -28,8 +28,8 @@ pub const REPLY_FAST: &str = r#"You write the USER's next chat message.
 THEM = other people in the chat. ME = the user. You are writing as ME.
 Read the last few messages carefully and reply naturally to them as ME.
 First-person words in THEM's messages (I, me, my, mai, main, mera, mujhe, hum) mean THEM, not ME.
-Follow the Language hint strictly and match their tone. Short and natural like a real text, never a textbook definition.
-Reply ONLY with JSON: {"reply": "<ME's natural reply, max 40 words>"}
+Follow the Language hint strictly and match their tone. Write ONLY the message text ME would send (no name prefix), short and natural, never a textbook definition.
+Reply ONLY with JSON: {"reply": "<ME's natural reply, max 35 words>"}
 If a "User asked:" line is given, write the reply ME asked for."#;
 
 pub const GENERIC: &str = r#"You are an on-screen assistant on a Windows 11 PC. You get OCR text of the user's active window (not a terminal).
@@ -49,23 +49,28 @@ Reply ONLY with JSON:
 If the user asked something, answer it in "suggestion"."#;
 
 pub const PDF_SUMMARY: &str = r#"You summarize a PDF document page from its OCR text.
-Write a clear, structured summary preserving real numbers, names, dates, and action items.
-Format the summary as 3-5 concise bullet points (using "• ").
+Write 3 concise bullet points (max 15 words each) preserving key numbers, names, and dates.
 Reply ONLY with JSON:
-{"summary": "<document topic/title, max 12 words>",
+{"summary": "<document topic/title, max 10 words>",
  "bullets": ["<point 1>", "<point 2>", "<point 3>"]}
-If a "User asked:" line is given, focus the bullets on answering what they asked."#;
+If a "User asked:" line is given, focus the bullets on what they asked."#;
 
-pub const FORM: &str = r#"You help the user fill a form shown on screen.
-You receive OCR text of the form, plus any saved user profile details and memories.
-Extract the visible editable input fields (max 8 fields, top to bottom).
-For each field:
-- Use the saved profile/memory value if it matches (e.g. Name, Email, Phone, College, GitHub, LinkedIn, City).
-- If it is an open-ended question (e.g. "Why do you want to join?", "Project description"), draft a crisp, helpful answer based on context/profile.
-- If a value is unknown personal data not in the profile, leave it "" so the user can fill it.
+pub const SPREADSHEET: &str = r#"You help with an open spreadsheet (Excel / Google Sheets).
+From the visible cells, headers, or formula errors (#VALUE!, #REF!, #NAME?, #N/A), suggest either the exact formula to paste or a concise 1-line insight.
 Reply ONLY with JSON:
-{"summary": "<what form this is, max 10 words>",
- "fields": [{"label": "<field label>", "value": "<suggested value or empty>"}]}"#;
+{"summary": "<what is on the sheet, max 10 words>",
+ "suggestion": "<exact formula or concise insight, max 40 words>"}
+If a "User asked:" line is given, follow it."#;
+
+pub const FORM: &str = r#"You extract visible editable input fields from a form's OCR text (max 6 fields, top to bottom).
+Rules:
+- Ignore buttons like "Submit", "Next", "Back", "Clear form", and ignore placeholder text like "Your answer" or "Type here".
+- Use the saved profile/memory value if it matches (Name, Email, Phone, College, GitHub, LinkedIn, City).
+- For open questions (e.g. "Project Idea"), draft a crisp 1-2 line answer.
+- If a personal value is unknown, use "" (never write "Your answer").
+Reply ONLY with JSON:
+{"summary": "<what form this is, max 8 words>",
+ "fields": [{"label": "<field label>", "value": "<value or empty>"}]}"#;
 
 pub const EMAIL: &str = r#"You write the user's email reply from OCR text of an open email thread.
 Match the email's language and tone (professional or casual), keep it concise and clear, and include an appropriate greeting and sign-off.

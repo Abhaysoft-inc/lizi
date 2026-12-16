@@ -495,7 +495,14 @@ mod e2e {
     #[test]
     fn remember_then_recall() {
         let dir = std::env::temp_dir().join(format!("drishti-mem-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::env::set_var("APPDATA", &dir);
+        let mut cfg = crate::settings::Settings::default();
+        cfg.memory_enabled = true;
+        cfg.voice_tuned = true;
+        cfg.embed_model.clear();
+        crate::settings::save(&cfg).unwrap();
+        crate::settings::reload();
         assert!(path().starts_with(&dir));
         remember(kind::REPLY, "whatsapp.root.exe", "hakathon",
             "They said: when is the demo? | I replied: Demo is at 6 pm in Lab 3, bring the laptop", false);

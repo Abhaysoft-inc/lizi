@@ -246,6 +246,7 @@ fn analyze(
         Task::TerminalFix => tasks::terminal(llm, &text, &ctx)?,
         Task::Reply => tasks::reply_with_mode(llm, &ocr, cap.width, cap.height, &text, &ctx, hint == AppHint::Email)?,
         Task::PdfSummary => tasks::pdf_summary(llm, &text, &ctx)?,
+        Task::Spreadsheet => tasks::spreadsheet(llm, &text, &ctx)?,
         Task::FormFill => tasks::form_fill(llm, &text, &ctx)?,
         Task::Extract => match tasks::extract_items(&text, request) {
             Some(o) => o,
