@@ -127,29 +127,39 @@ fn paint_glass(ui: &Ui, rect: Rect, radius: f32) {
     );
 }
 
-/// Preview only: a colourful fake desktop behind the island.
+/// Preview only (LIZI_DEMO_BG): a calm backdrop in Lizi's colours behind the island,
+/// so screenshots show the glass without a busy wallpaper.
 fn paint_demo_wallpaper(ctx: &egui::Context) {
     let p = ctx.layer_painter(egui::LayerId::background());
     let r = ctx.screen_rect();
+    let (top, bottom, glow) = if pal().dark {
+        (Color32::from_rgb(30, 21, 19), Color32::from_rgb(58, 38, 33), (248, 196, 168))
+    } else {
+        (Color32::from_rgb(252, 244, 236), Color32::from_rgb(246, 214, 196), (255, 255, 255))
+    };
     let mut mesh = egui::epaint::Mesh::default();
-    let (tl, tr, bl, br) = (
-        Color32::from_rgb(40, 60, 140),
-        Color32::from_rgb(200, 80, 120),
-        Color32::from_rgb(20, 120, 110),
-        Color32::from_rgb(240, 170, 60),
-    );
-    mesh.colored_vertex(r.left_top(), tl);
-    mesh.colored_vertex(r.right_top(), tr);
-    mesh.colored_vertex(r.left_bottom(), bl);
-    mesh.colored_vertex(r.right_bottom(), br);
+    mesh.colored_vertex(r.left_top(), top);
+    mesh.colored_vertex(r.right_top(), top);
+    mesh.colored_vertex(r.left_bottom(), bottom);
+    mesh.colored_vertex(r.right_bottom(), bottom);
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(1, 3, 2);
     p.add(egui::Shape::mesh(mesh));
-    for i in 0..14 {
-        let y = 30.0 + i as f32 * 34.0;
-        p.text(pos2(30.0, y), egui::Align2::LEFT_TOP, "fn main() { let window = capture(); ocr(window); }",
-            egui::FontId::monospace(14.0), Color32::from_white_alpha(200));
+    // Soft glow: one radial gradient (triangle fan, colour fades to clear at the edge).
+    let c = pos2(r.right() - r.width() * 0.2, r.bottom() - r.height() * 0.1);
+    let rad = r.width() * 0.6;
+    let centre = Color32::from_rgba_unmultiplied(glow.0, glow.1, glow.2, if pal().dark { 46 } else { 120 });
+    let mut fan = egui::epaint::Mesh::default();
+    fan.colored_vertex(c, centre);
+    let n = 96;
+    for i in 0..=n {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+        fan.colored_vertex(pos2(c.x + rad * a.cos(), c.y + rad * a.sin()), Color32::TRANSPARENT);
+        if i > 0 {
+            fan.add_triangle(0, i as u32, i as u32 + 1);
+        }
     }
+    p.add(egui::Shape::mesh(fan));
 }
 
 static AVATAR: std::sync::OnceLock<egui::TextureHandle> = std::sync::OnceLock::new();

@@ -15,7 +15,9 @@ Press **Ctrl+Shift+Space** in any app. Lizi captures the active window, reads it
 
 Built in Rust for the Kaya hackathon (PS4: *A private AI helper that sees your screen*).
 
-![Lizi island](docs/ui-preview.png)
+![Lizi: ready, listening, reply draft, terminal fix, voice task and table to Excel](docs/island.png)
+
+<sub>Top: the island when idle and while listening. Below: a chat reply, a terminal fix, a voice task, and a PDF table to Excel. Each card shows how long it took; hover the time for the breakdown.</sub>
 
 ## Features
 
@@ -49,7 +51,13 @@ Built in Rust for the Kaya hackathon (PS4: *A private AI helper that sees your s
 - Theme (cozy dark or cozy light) and glass opacity
 - A memory viewer with search and delete, and run history
 
-![Dashboard](docs/dashboard.png)
+| Overview | Memory |
+|---|---|
+| ![Dashboard overview](docs/dashboard.png) | ![Memory page](docs/memory.png) |
+
+**Themes:** colours come from the icon. Cozy dark is the default and cozy light is one click away in Dashboard → Appearance.
+
+![Cozy dark and cozy light](docs/themes.png)
 
 ## Quick start (Windows)
 
