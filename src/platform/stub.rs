@@ -25,6 +25,13 @@ pub fn open_dashboard() {
 pub fn own_hwnd() -> Option<isize> {
     None
 }
+pub fn cursor_pos() -> Option<(i32, i32)> {
+    None
+}
+pub fn window_pos() -> Option<(i32, i32)> {
+    None
+}
+pub fn move_popup(_x: i32, _y: i32) {}
 pub fn show_popup() {}
 pub fn hide_popup() {}
 pub fn show_popup_quiet() {}

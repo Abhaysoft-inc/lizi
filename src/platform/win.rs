@@ -33,8 +33,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, PostThreadMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, WM_APP, WM_HOTKEY,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, PostThreadMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
+    HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, WM_APP, WM_HOTKEY,
 };
 
 
@@ -338,10 +338,42 @@ pub fn own_hwnd() -> Option<isize> {
     find_own().map(|h| h.0 as isize)
 }
 
-/// Shows the island at the top-centre of the monitor the mouse is on.
+/// Current mouse cursor position in physical screen pixels.
+pub fn cursor_pos() -> Option<(i32, i32)> {
+    unsafe {
+        let mut p = POINT::default();
+        GetCursorPos(&mut p).ok()?;
+        Some((p.x, p.y))
+    }
+}
+
+/// Current popup window top-left in physical screen pixels.
+pub fn window_pos() -> Option<(i32, i32)> {
+    let h = find_own()?;
+    unsafe {
+        let mut r = RECT::default();
+        GetWindowRect(h, &mut r).ok()?;
+        Some((r.left, r.top))
+    }
+}
+
+/// Moves the popup window to physical screen pixels (x, y) without stealing focus.
+pub fn move_popup(x: i32, y: i32) {
+    let Some(h) = find_own() else { return };
+    unsafe {
+        let _ = SetWindowPos(h, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+}
+
+/// Shows the island at the top-centre of the monitor the mouse is on (if currently hidden).
 pub fn show_popup() {
     let Some(h) = find_own() else { return };
     unsafe {
+        if IsWindowVisible(h).as_bool() {
+            let _ = SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            let _ = SetForegroundWindow(h);
+            return;
+        }
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
         let mut wr = RECT::default();

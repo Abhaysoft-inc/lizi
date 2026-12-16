@@ -1,9 +1,9 @@
 //! One function per task. Each returns (summary, action, model used).
 
+use crate::chat;
 use crate::config;
 use crate::llm::{field, Llm};
 use crate::prompts;
-use crate::chat;
 use crate::table;
 use crate::types::{Action, Captured, OcrOutput};
 use anyhow::{anyhow, Result};
@@ -44,6 +44,39 @@ fn tail_chars(text: &str, n: usize) -> String {
     chars[chars.len().saturating_sub(n)..].iter().collect()
 }
 
+fn detect_language_hint(text: &str) -> &'static str {
+    if text.chars().any(|c| ('\u{0900}'..='\u{097F}').contains(&c)) {
+        return "Language: Hindi (Devanagari script). Reply naturally in Hindi.";
+    }
+    const STRONG: &[&str] = &[
+        "kya", "kaise", "kaisa", "kaisi", "hai", "hain", "nhi", "nahi", "haan",
+        "bhai", "yaar", "krdo", "karaye", "karo", "kro", "pata", "kuch", "bata",
+        "abhi", "mein", "rha", "rhi", "rhe", "raha", "rahi", "rahe", "krna",
+        "karna", "padega", "kyu", "kyun", "kahan", "kitna", "theek", "accha",
+    ];
+    const WEAK: &[&str] = &[
+        "h", "kr", "pe", "ko", "ka", "ki", "ke", "se", "ho", "kal", "aaj",
+        "bhi", "hum", "tum", "aap", "woh", "yeh", "thik", "sahi", "acha",
+        "chalo", "dekh", "dekho", "bol", "bhej", "bhejo", "log", "hoga", "hogi",
+    ];
+    let mut score = 0usize;
+    for raw in text.split(|c: char| !c.is_alphanumeric()) {
+        let w = raw.to_lowercase();
+        if w.is_empty() {
+            continue;
+        }
+        if STRONG.contains(&w.as_str()) {
+            score += 2;
+        } else if WEAK.contains(&w.as_str()) {
+            score += 1;
+        }
+        if score >= 2 {
+            return "Language: casual Hinglish (Hindi written in English letters). Reply in casual Hinglish matching their vibe.";
+        }
+    }
+    "Language: English. Reply ONLY in natural English."
+}
+
 pub fn terminal(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
     let model = config::code_model();
     let user = with_request(ctx, &last_lines(text, config::TERMINAL_MAX_LINES));
@@ -69,8 +102,8 @@ pub fn table(ocr: &OcrOutput) -> Option<Outcome> {
     Some((summary, Action::Table { rows }, "none (OCR geometry)".into()))
 }
 
-/// Reply to the LATEST incoming chat message. The conversation is rebuilt from
-/// bubble positions (chat::parse); the target message is picked in code.
+/// Reply to the LATEST incoming chat messages. The conversation is rebuilt from
+/// bubble positions (chat::parse); the target messages are picked in code.
 pub fn reply(
     llm: &Llm,
     ocr: &OcrOutput,
@@ -84,11 +117,14 @@ pub fn reply(
     let latest_run = chat::latest_incoming_run(&bubbles);
     let user = match &latest_run {
         Some(latest) => {
+            let transcript = chat::transcript(&bubbles, 12);
+            let lang_hint = detect_language_hint(latest);
             let mut u = ctx.memory.map(|m| format!("{m}\n\n")).unwrap_or_default();
             u += &format!(
-                "Conversation, oldest first (THEM = other person, ME = the user):\n{}\n\nLATEST message(s) from THEM to reply to:\nTHEM: {}",
-                chat::transcript(&bubbles, 12),
-                latest
+                "Conversation, oldest first (THEM = other people, ME = the user):\n{}\n\nLATEST message(s) from THEM to reply to:\nTHEM: {}\n\n{}\nWrite ME's natural reply to the last few messages above.",
+                transcript,
+                latest,
+                lang_hint
             );
             if let Some(r) = ctx.request {
                 u.push_str(&format!("\n\nUser asked: {r}"));
@@ -96,7 +132,11 @@ pub fn reply(
             u
         }
         // Layout not recognised: fall back to the raw screen text.
-        None => with_request(ctx, &tail_chars(text, config::TEXT_MAX_CHARS)),
+        None => {
+            let body = tail_chars(text, config::TEXT_MAX_CHARS);
+            let lang_hint = detect_language_hint(&body);
+            format!("{}\n\n{}", with_request(ctx, &body), lang_hint)
+        }
     };
     let (prompt, max) = if crate::settings::get().explain_replies {
         (prompts::REPLY, 160)

@@ -53,7 +53,7 @@ impl Default for Settings {
             voice_silence_secs: 1.0,
             voice_max_secs: 12.0,
             glass_alpha: 200,
-            chat_sidebar: 0.28,
+            chat_sidebar: 0.22,
             min_ocr_words: 20,
             memory_enabled: true,
             embed_model: "nomic-embed-text".into(),

@@ -32,14 +32,64 @@ struct Line {
 
 fn timestamp_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"(?i)\b\d{1,2}[:.]\d{2}\s*(am|pm)?\b").unwrap())
+    R.get_or_init(|| Regex::new(r"(?i)\b\d{1,2}[:.]\d{2}\s*(am|pm|prn)?\b").unwrap())
 }
 
 /// Strips times, ticks and stray symbols that OCR picks up from bubbles.
-fn clean(t: &str) -> String {
+fn clean(t: &str) -> (String, bool) {
+    let has_ts = timestamp_re().is_match(t);
     let t = timestamp_re().replace_all(t, "");
     let t: String = t.chars().filter(|c| !matches!(c, '✓' | '✔' | '√')).collect();
-    t.split_whitespace().collect::<Vec<_>>().join(" ")
+    let cleaned = t.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Timestamp-only lines sometimes leave tiny OCR tick debris like "v." or "v.'".
+    if has_ts && matches!(cleaned.as_str(), "v" | "v." | "v'" | "v.'" | "V" | "V." | "//" | "|") {
+        return (String::new(), true);
+    }
+    (cleaned, has_ts)
+}
+
+/// Finds the vertical gutter separating the chat list sidebar from the message pane.
+fn detect_pane_x0(lines: &[Line], input_x0: Option<f32>, width: f32, height: f32, fallback_sidebar: f32) -> f32 {
+    let top = height * HEADER_FRACTION;
+    let bottom = height * (1.0 - INPUT_FRACTION);
+    let mut spans: Vec<(f32, f32)> = lines
+        .iter()
+        .filter(|l| l.y0 >= top && l.y1 <= bottom && l.x0 < width * 0.48 && (l.x1 - l.x0) >= 24.0)
+        .map(|l| (l.x0, l.x1))
+        .collect();
+    spans.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+
+    let mut merged: Vec<(f32, f32)> = Vec::new();
+    for (x0, x1) in spans {
+        if let Some(last) = merged.last_mut() {
+            if x0 <= last.1 + 8.0 {
+                last.1 = last.1.max(x1);
+                continue;
+            }
+        }
+        merged.push((x0, x1));
+    }
+
+    let mut best_gap: Option<(f32, f32)> = None;
+    for w in merged.windows(2) {
+        let (a_end, b_start) = (w[0].1, w[1].0);
+        let gap = b_start - a_end;
+        let mid = (a_end + b_start) * 0.5;
+        if gap >= width * 0.03 && mid >= width * 0.12 && mid <= width * 0.42 {
+            if best_gap.map_or(true, |(pa, pb)| gap > pb - pa) {
+                best_gap = Some((a_end, b_start));
+            }
+        }
+    }
+
+    let mut pane_x0 = match best_gap {
+        Some((a_end, b_start)) => (a_end + b_start) * 0.5,
+        None => width * fallback_sidebar.clamp(0.0, 0.6),
+    };
+    if let Some(ix) = input_x0 {
+        pane_x0 = pane_x0.min((ix - width * 0.05).max(0.0));
+    }
+    pane_x0
 }
 
 /// Bubbles in time order (top = oldest). Empty if the layout doesn't look like a chat.
@@ -47,14 +97,12 @@ pub fn parse(ocr: &OcrOutput, width: f32, height: f32) -> Vec<Bubble> {
     parse_with(ocr, width, height, crate::settings::get().chat_sidebar)
 }
 
-/// `sidebar` = share of the window taken by the chat list on the left (ignored).
+/// `sidebar` = share of the window taken by the chat list on the left (fallback when no gutter is found).
 pub fn parse_with(ocr: &OcrOutput, width: f32, height: f32, sidebar: f32) -> Vec<Bubble> {
-    let pane_x0 = width * sidebar.clamp(0.0, 0.6);
-    let pane_w = width - pane_x0;
     let top = height * HEADER_FRACTION;
     let bottom = height * (1.0 - INPUT_FRACTION);
 
-    let mut lines: Vec<Line> = ocr
+    let all_lines: Vec<Line> = ocr
         .lines
         .iter()
         .filter(|l| !l.words.is_empty())
@@ -65,15 +113,49 @@ pub fn parse_with(ocr: &OcrOutput, width: f32, height: f32, sidebar: f32) -> Vec
             y0: l.words.iter().map(|w| w.y).fold(f32::MAX, f32::min),
             y1: l.words.iter().map(|w| w.y + w.h).fold(f32::MIN, f32::max),
         })
+        .collect();
+
+    let input_x0 = all_lines
+        .iter()
+        .filter(|l| l.y1 > bottom * 0.92)
+        .find(|l| {
+            let low = l.text.trim().to_lowercase();
+            low.starts_with("type a message") || low.starts_with("write a message")
+        })
+        .map(|l| l.x0);
+
+    let pane_x0 = detect_pane_x0(&all_lines, input_x0, width, height, sidebar);
+    let pane_w = (width - pane_x0).max(1.0);
+
+    let mut lines: Vec<Line> = all_lines
+        .into_iter()
         .filter(|l| l.x0 >= pane_x0 && l.y0 >= top && l.y1 <= bottom)
         .collect();
     lines.sort_by(|a, b| a.y0.partial_cmp(&b.y0).unwrap());
 
-    let mut bubbles: Vec<(Bubble, f32)> = vec![]; // (bubble, bottom y)
+    struct BubbleState {
+        bubble: Bubble,
+        x0: f32,
+        last_y: f32,
+        closed: bool,
+    }
+
+    let mut bubbles: Vec<BubbleState> = vec![];
     for l in lines {
-        let text = clean(&l.text);
+        let (text, has_ts) = clean(&l.text);
         let low = text.to_lowercase();
-        if text.is_empty() || low.starts_with("type a message") || low.starts_with("write a message") || low == "message" {
+        let lh = (l.y1 - l.y0).max(8.0);
+        if text.is_empty() {
+            if has_ts {
+                if let Some(last) = bubbles.last_mut() {
+                    if !last.closed && l.y0 - last.last_y < lh * 1.8 {
+                        last.closed = true;
+                    }
+                }
+            }
+            continue;
+        }
+        if low.starts_with("type a message") || low.starts_with("write a message") || low == "message" {
             continue;
         }
         let dist_left = l.x0 - pane_x0;
@@ -82,19 +164,32 @@ pub fn parse_with(ocr: &OcrOutput, width: f32, height: f32, sidebar: f32) -> Vec
         if (dist_left - dist_right).abs() < pane_w * 0.12 && (l.x1 - l.x0) < pane_w * 0.3 {
             continue;
         }
-        let from_me = dist_right < dist_left;
-        let lh = (l.y1 - l.y0).max(8.0);
-        match bubbles.last_mut() {
-            // Same side and close below the previous line → same bubble.
-            Some((b, last_y)) if b.from_me == from_me && l.y0 - *last_y < lh * 0.9 => {
-                b.text.push(' ');
-                b.text.push_str(&text);
-                *last_y = l.y1;
+
+        let aligned_open = bubbles.last().map_or(false, |prev| {
+            !prev.closed
+                && l.y0 - prev.last_y < lh * 1.1
+                && (l.x0 - prev.x0).abs() < pane_w * 0.10
+        });
+
+        if aligned_open {
+            let prev = bubbles.last_mut().unwrap();
+            prev.bubble.text.push(' ');
+            prev.bubble.text.push_str(&text);
+            prev.last_y = l.y1;
+            if has_ts {
+                prev.closed = true;
             }
-            _ => bubbles.push((Bubble { from_me, text }, l.y1)),
+        } else {
+            let from_me = dist_left > pane_w * 0.22 && dist_right < dist_left;
+            bubbles.push(BubbleState {
+                bubble: Bubble { from_me, text },
+                x0: l.x0,
+                last_y: l.y1,
+                closed: has_ts,
+            });
         }
     }
-    bubbles.into_iter().map(|(b, _)| b).collect()
+    bubbles.into_iter().map(|s| s.bubble).collect()
 }
 
 /// The newest message from the other side.
@@ -103,13 +198,13 @@ pub fn latest_incoming(bubbles: &[Bubble]) -> Option<&Bubble> {
     bubbles.iter().rev().find(|b| !b.from_me)
 }
 
-/// The other side's latest burst: consecutive THEM bubbles (up to 4) ending at
+/// The other side's latest burst: consecutive THEM bubbles (up to 6) ending at
 /// the newest one, joined in order. People often split one thought across
 /// bubbles ("mai naya folder bana ke isi me" / "website bana de rha").
 pub fn latest_incoming_run(bubbles: &[Bubble]) -> Option<String> {
     let end = bubbles.iter().rposition(|b| !b.from_me)?;
     let mut start = end;
-    while start > 0 && !bubbles[start - 1].from_me && end - (start - 1) < 4 {
+    while start > 0 && !bubbles[start - 1].from_me && end - (start - 1) < 6 {
         start -= 1;
     }
     Some(bubbles[start..=end].iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join(" / "))
@@ -166,5 +261,31 @@ mod tests {
         let t = transcript(&b, 20);
         assert!(t.starts_with("ME: Mera naam h ki nahi?"));
         assert!(!t.contains("2:3"));
+    }
+
+    #[test]
+    fn narrow_sidebar_and_ticks() {
+        // Real WhatsApp Desktop 1920x1080 proportions: sidebar ends at ~367, messages start at 500.
+        let ocr = OcrOutput {
+            lines: vec![
+                line("hakathon 4:00 pm", 190.0, 371.0, 177.0),
+                line("You: abhay push", 190.0, 398.0, 151.0),
+                line("3:52 pm v.'", 1748.0, 735.0, 72.0),
+                line("kaise data pe train karaye hai log", 500.0, 435.0, 260.0),
+                line("3:52 pm", 766.0, 446.0, 54.0),
+                line("Abhay Electrical KNIT", 500.0, 788.0, 154.0),
+                line("Ishaan Electrical KNIT", 508.0, 827.0, 157.0),
+                line("kaise data pe train karaye hai log", 508.0, 852.0, 239.0),
+                line("No idea", 501.0, 895.0, 60.0),
+                line("3:53 pm", 692.0, 905.0, 55.0),
+                line("Type a message", 541.0, 965.0, 136.0),
+            ],
+        };
+        let b = parse_with(&ocr, 1920.0, 1080.0, 0.28);
+        assert!(!b.is_empty());
+        assert!(b.iter().all(|x| !x.from_me));
+        let run = latest_incoming_run(&b).unwrap();
+        assert!(run.contains("kaise data pe train karaye hai log"));
+        assert!(run.contains("No idea"));
     }
 }

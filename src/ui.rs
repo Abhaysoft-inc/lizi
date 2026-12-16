@@ -33,6 +33,8 @@ pub struct App {
     seen_gen: u64,
     edit: String,
     content_h: f32,
+    moving: bool,
+    drag_offset: (i32, i32),
     _tray: Option<crate::tray::Tray>,
     /// Which theme the egui style was built for (re-applied when it changes).
     styled_dark: bool,
@@ -229,15 +231,25 @@ impl App {
     pub fn new(shared: Arc<Shared>, ctx: &egui::Context, tray: Option<crate::tray::Tray>) -> Self {
         setup_style(ctx);
         let _ = AVATAR.set(crate::icons::face_texture(ctx));
-        Self { shared, seen_gen: u64::MAX, edit: String::new(), content_h: PILL_H, _tray: tray, styled_dark: pal().dark }
+        Self {
+            shared,
+            seen_gen: u64::MAX,
+            edit: String::new(),
+            content_h: PILL_H,
+            moving: false,
+            drag_offset: (0, 0),
+            _tray: tray,
+            styled_dark: pal().dark,
+        }
     }
 
-    fn close(&self) {
+    fn close(&mut self) {
+        self.moving = false;
         self.shared.set(Phase::Idle);
         platform::hide_popup();
     }
 
-    fn execute(&self, p: &Proposal, click: Click, ctx: &egui::Context) {
+    fn execute(&mut self, p: &Proposal, click: Click, ctx: &egui::Context) {
         let edit = self.edit.clone();
         let p = p.clone();
         let shared = self.shared.clone();
@@ -450,7 +462,11 @@ impl eframe::App for App {
             self.close();
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.close();
+            if self.moving {
+                self.moving = false;
+            } else {
+                self.close();
+            }
         }
 
         let (phase, generation) = self.shared.get();
@@ -494,11 +510,27 @@ impl eframe::App for App {
         let h = ctx.animate_value_with_time(Id::new("island_h"), target_h.max(PILL_H), ANIM);
         let r = ctx.animate_value_with_time(Id::new("island_r"), radius, ANIM);
         let island = Rect::from_min_size(pos2((screen.width() - w) / 2.0, TOP_GAP), vec2(w, h));
+        let top_zone = Rect::from_min_size(island.min, vec2(island.width(), 38.0_f32.min(island.height())));
 
-        // Click outside the island = dismiss.
-        let clicked_outside = ctx.input(|i| {
-            i.pointer.any_click() && i.pointer.interact_pos().map_or(false, |p| !island.contains(p))
-        });
+        let mut just_stopped_moving = false;
+        if self.moving {
+            if let Some((cx, cy)) = platform::cursor_pos() {
+                platform::move_popup(cx - self.drag_offset.0, cy - self.drag_offset.1);
+            }
+            ctx.set_cursor_icon(egui::CursorIcon::Move);
+            ctx.request_repaint();
+            if ctx.input(|i| i.pointer.primary_clicked()) {
+                self.moving = false;
+                just_stopped_moving = true;
+            }
+        }
+
+        // Click outside the island = dismiss (disabled while moving with mouse).
+        let clicked_outside = !self.moving
+            && !just_stopped_moving
+            && ctx.input(|i| {
+                i.pointer.any_click() && i.pointer.interact_pos().map_or(false, |p| !island.contains(p))
+            });
         if clicked_outside {
             self.close();
             return;
@@ -513,6 +545,26 @@ impl eframe::App for App {
         egui::Area::new(Id::new("island")).fixed_pos(pos2(0.0, 0.0)).show(ctx, |ui| {
             ui.set_min_size(screen.size());
             paint_glass(ui, island, r);
+            if self.moving {
+                ui.painter().rect_stroke(island, r, Stroke::new(1.5_f32, pal().blue.linear_multiply(0.85)));
+            }
+
+            let top_resp = ui.interact(top_zone, Id::new("island_top_move"), Sense::click_and_drag());
+            if top_resp.double_clicked() {
+                if self.moving {
+                    self.moving = false;
+                } else if let (Some((cx, cy)), Some((wx, wy))) = (platform::cursor_pos(), platform::window_pos()) {
+                    self.moving = true;
+                    self.drag_offset = (cx - wx, cy - wy);
+                    ctx.request_repaint();
+                }
+            } else if !self.moving && top_resp.drag_started_by(egui::PointerButton::Primary) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+            if !self.moving && top_resp.hovered() {
+                ctx.set_cursor_icon(egui::CursorIcon::Grab);
+            }
+
             ui.set_clip_rect(island.shrink(1.0));
 
             let content_w = target_w - pad.x * 2.0;
