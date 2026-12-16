@@ -30,6 +30,8 @@ pub struct Settings {
     pub whisper_lang: String,
     pub voice_silence_secs: f32,
     pub voice_max_secs: f32,
+    /// Set once the old, too-short voice defaults have been raised (see load_from_disk).
+    pub voice_tuned: bool,
     /// 0–255 opacity of the island glass.
     pub glass_alpha: u8,
     /// Share of the window taken by a chat app's chat list (ignored when replying).
@@ -65,8 +67,9 @@ impl Default for Settings {
             code_model: String::new(),
             vision_model: "qwen3-vl:4b-instruct".into(),
             whisper_lang: "auto".into(),
-            voice_silence_secs: 1.0,
-            voice_max_secs: 12.0,
+            voice_silence_secs: 1.8,
+            voice_max_secs: 30.0,
+            voice_tuned: false, // old settings files lack it, so the raise below runs once
             glass_alpha: 200,
             chat_sidebar: 0.22,
             min_ocr_words: 20,
@@ -111,10 +114,27 @@ pub fn migrate_old_data() {
 }
 
 fn load_from_disk() -> Settings {
-    std::fs::read_to_string(path())
+    let mut s: Settings = std::fs::read_to_string(path())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // One time: the old defaults (stop after 1.0 s of quiet, 12 s max) cut people off
+    // between sentences. Raise them unless they were already set longer.
+    if raise_old_voice_defaults(&mut s) && path().exists() {
+        let _ = save(&s);
+    }
+    s
+}
+
+/// Returns true if it changed anything (then the file is saved once).
+fn raise_old_voice_defaults(s: &mut Settings) -> bool {
+    if s.voice_tuned {
+        return false;
+    }
+    s.voice_silence_secs = s.voice_silence_secs.max(1.8);
+    s.voice_max_secs = s.voice_max_secs.max(30.0);
+    s.voice_tuned = true;
+    true
 }
 
 fn cell() -> &'static RwLock<Settings> {
@@ -155,5 +175,27 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"text_model":"x"}"#).unwrap();
         assert_eq!(s.text_model, "x");
         assert_eq!(s.act_hotkey, "Ctrl+Shift+Space");
+    }
+}
+
+#[cfg(test)]
+mod voice_defaults {
+    use super::*;
+
+    #[test]
+    fn old_voice_defaults_are_raised_once() {
+        // An old settings file: 1.0 s silence, 12 s max, no voice_tuned field.
+        let mut s: Settings = serde_json::from_str(r#"{"voice_silence_secs":1.0,"voice_max_secs":12.0}"#).unwrap();
+        assert!(raise_old_voice_defaults(&mut s));
+        assert_eq!((s.voice_silence_secs, s.voice_max_secs), (1.8, 30.0));
+        // After that, whatever the user picks is kept.
+        s.voice_silence_secs = 1.2;
+        let mut again: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert!(!raise_old_voice_defaults(&mut again));
+        assert_eq!(again.voice_silence_secs, 1.2);
+        // Longer values someone already chose are never shortened.
+        let mut long: Settings = serde_json::from_str(r#"{"voice_silence_secs":2.5,"voice_max_secs":45.0}"#).unwrap();
+        raise_old_voice_defaults(&mut long);
+        assert_eq!((long.voice_silence_secs, long.voice_max_secs), (2.5, 45.0));
     }
 }

@@ -127,8 +127,11 @@ pub fn voice_silence_secs() -> f32 {
 }
 /// Give up if nobody speaks within this time.
 pub const VOICE_NO_SPEECH_SECS: f32 = 5.0;
-/// RMS level that counts as speech.
-pub const VOICE_LEVEL_THRESHOLD: f32 = 0.02;
+/// Speech is this many times louder than the room's background noise…
+pub const VOICE_OVER_NOISE: f32 = 2.5;
+/// …within these bounds (RMS), so a quiet laptop mic still counts as talking.
+pub const VOICE_LEVEL_MIN: f32 = 0.004;
+pub const VOICE_LEVEL_MAX: f32 = 0.02;
 
 /// "auto" handles English, Hindi and Hinglish. Set "en" for a bit more speed.
 pub fn whisper_language() -> String {

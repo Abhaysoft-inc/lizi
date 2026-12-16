@@ -106,10 +106,17 @@ impl Controller {
             let (silence, max) = (config::voice_silence_secs(), config::voice_max_secs());
             let mut spoke = false;
             let mut last_loud = Instant::now();
+            // Background noise estimate: follows quiet moments quickly, loud ones slowly,
+            // so the "speech" bar adapts to the mic and the room instead of a fixed level.
+            let mut noise: Option<f32> = None;
             while active.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(40));
                 ctx.request_repaint();
-                if shared.level() > config::VOICE_LEVEL_THRESHOLD {
+                let level = shared.level();
+                let n = noise.get_or_insert(level);
+                *n = if level < *n { *n * 0.7 + level * 0.3 } else { *n * 0.995 + level * 0.005 };
+                let threshold = (*n * config::VOICE_OVER_NOISE).clamp(config::VOICE_LEVEL_MIN, config::VOICE_LEVEL_MAX);
+                if level > threshold {
                     spoke = true;
                     last_loud = Instant::now();
                 }

@@ -752,8 +752,8 @@ impl Dashboard {
         });
         card(ui, |ui| {
             section(ui, "Listening", "");
-            slider(ui, egui::Slider::new(&mut self.edit.voice_silence_secs, 0.5..=3.0).step_by(0.1).suffix(" s").text("stop after this much silence"));
-            slider(ui, egui::Slider::new(&mut self.edit.voice_max_secs, 4.0..=30.0).step_by(1.0).suffix(" s").text("maximum recording length"));
+            slider(ui, egui::Slider::new(&mut self.edit.voice_silence_secs, 1.0..=4.0).step_by(0.1).suffix(" s").text("stop after this much silence"));
+            slider(ui, egui::Slider::new(&mut self.edit.voice_max_secs, 10.0..=60.0).step_by(1.0).suffix(" s").text("maximum recording length"));
         });
     }
 
