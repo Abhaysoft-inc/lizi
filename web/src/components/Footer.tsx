@@ -1,5 +1,5 @@
 const LINKS = [
-  { href: "https://github.com", label: "GitHub", external: true },
+  { href: "https://github.com/Abhaysoft-inc/lizi", label: "GitHub", external: true },
   { href: "#island", label: "Island" },
   { href: "#privacy", label: "Privacy" },
   { href: "#talk", label: "Talk to Lizi" },

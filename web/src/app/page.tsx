@@ -76,7 +76,7 @@ export default function Page() {
               <span className="dot" aria-hidden="true" />
               No account, no cloud
             </span>
-            <a className="pill pill--ghost" href="https://github.com" target="_blank" rel="noopener noreferrer">
+            <a className="pill pill--ghost" href="https://github.com/Abhaysoft-inc/lizi" target="_blank" rel="noopener noreferrer">
               View source
             </a>
             <a
