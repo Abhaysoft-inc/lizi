@@ -59,6 +59,17 @@ Built in Rust for the Kaya hackathon (PS4: *A private AI helper that sees your s
 
 ![Night and Day](docs/themes.png)
 
+## Download
+
+Get the latest build from [Releases](https://github.com/Abhaysoft-inc/lizi/releases):
+
+- **Lizi-standalone.exe**: one file with voice included (whisper and the speech model are unpacked to `%LOCALAPPDATA%\Lizi\whisper` on first run).
+- **Lizi.exe**: the app only; set up voice with `setup.bat`.
+
+You still need [Ollama](https://ollama.com); the setup wizard checks it and downloads the models. **Nightly** is rebuilt from every push to `main`; `v*` releases are stable.
+
+To publish a release: `git tag v1.0.0` then `git push origin v1.0.0`. GitHub Actions ([release.yml](.github/workflows/release.yml)) tests, builds on Windows, packages both files with `ci/make_standalone.py`, and attaches them with checksums.
+
 ## Quick start (Windows)
 
 You need **Rust** (with Visual Studio Build Tools → "Desktop development with C++") and **[Ollama](https://ollama.com)**.
