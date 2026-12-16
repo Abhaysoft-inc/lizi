@@ -79,7 +79,10 @@ export default function Page() {
             <a className="pill pill--ghost" href="https://github.com" target="_blank" rel="noopener noreferrer">
               View source
             </a>
-            <a className="pill pill--solid" href="https://github.com" target="_blank" rel="noopener noreferrer">
+            <a
+              className="pill pill--solid"
+              href="https://github.com/Abhaysoft-inc/lizi/releases/latest/download/Lizi-standalone.exe"
+            >
               <Roll text="Download for Windows" />
               <ArrowOut />
             </a>
