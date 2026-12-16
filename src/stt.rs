@@ -90,6 +90,7 @@ pub fn start_server_if_available() -> Option<String> {
     let dir = config::whisper_dir()?;
     let exe = find_file(&dir, |n| n == "whisper-server.exe" || n == "whisper-server")?;
     let model = find_file(&dir, |n| n.starts_with("ggml-") && n.ends_with(".bin"))?;
+    let model = std::path::absolute(&model).unwrap_or(model);
     let mut cmd = std::process::Command::new(&exe);
     cmd.current_dir(exe.parent().unwrap_or(&dir)).args([
         "-m",

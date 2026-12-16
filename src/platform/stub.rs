@@ -40,6 +40,8 @@ pub fn volume(_action: &str, _level: u32) {}
 pub fn focus_window(_hwnd: isize) {}
 pub fn send_ctrl_v() {}
 pub fn send_enter() {}
+pub fn volume(_action: &str, _level: u32) {}
+pub fn media(_action: &str) {}
 pub fn open_file(_path: &std::path::Path) -> Result<()> {
     bail!("only implemented on Windows")
 }

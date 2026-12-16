@@ -68,28 +68,45 @@ pub fn has_error(text: &str) -> bool {
 
 /// Words that mean "do something" (English + Hinglish) → the task agent.
 const ACTION_WORDS: &[&str] = &[
-    "open", "launch", "start ", "search", "google ", "play", "youtube", "go to", "visit",
-    "create", "make a", "make new", "new folder", "new file", "rename", "move ", "save",
-    "volume", "mute", "unmute", "louder", "quieter", "brightness", "lock", "timer", "remind",
-    "type ", "write ", "press", "send", "fill",
-    "kholo", "khol do", "khol", "chalao", "chala do", "laga do", "dhundo", "search karo",
-    "bana do", "banao", "awaaz", "aawaz", "band karo", "bhejo", "bhej do", "likho", "likh do", "yaad dila",
+    "open", "launch", "start ", "search", "google ", "play", "pause", "resume", "next song",
+    "next track", "previous song", "previous track", "skip", "youtube", "go to", "visit",
+    "switch to", "create", "make a", "make new", "new folder", "new file", "new tab",
+    "close tab", "reopen tab", "refresh", "reload", "screenshot", "snip", "minimize",
+    "rename", "move ", "save", "volume", "mute", "unmute", "louder", "quieter", "brightness",
+    "lock", "timer", "remind", "type ", "write ", "press", "send", "fill", "undo",
+    "kholo", "khol do", "khol", "kholna", "chalao", "chala do", "chalu", "laga do", "dhundo",
+    "search karo", "bana do", "banao", "awaaz", "aawaz", "band karo", "rok do", "bajao",
+    "baja do", "bhejo", "bhej do", "likho", "likh do", "yaad dila", "gaana",
 ];
+
+const LAUNCH_WORDS: &[&str] = &["open", "launch", "go to", "switch to", "kholo", "khol", "kholna"];
 
 pub fn is_action(request: &str) -> bool {
     let r = format!(" {} ", request.to_lowercase());
     ACTION_WORDS.iter().any(|w| r.contains(&format!(" {}", w.trim_end())) )
 }
 
+fn has_launch_action(request: &str) -> bool {
+    let r = format!(" {} ", request.to_lowercase());
+    LAUNCH_WORDS.iter().any(|w| r.contains(&format!(" {}", w.trim_end())))
+}
+
 /// Final routing once OCR text is known. A spoken request can override the app guess.
 pub fn route(hint: AppHint, text: &str, words: usize, min_words: usize, request: Option<&str>) -> Task {
     if let Some(r) = request.map(|r| r.to_lowercase()) {
         let has = |ks: &[&str]| ks.iter().any(|k| r.contains(k));
-        if has(&["table", "excel", "sheet", "spreadsheet"]) {
+        if has(&["table", "excel", "sheet", "spreadsheet"]) && !has_launch_action(&r) {
             return Task::Table;
         }
-        if hint == AppHint::Terminal && has(&["fix", "error", "command", "run", "install"]) {
+        if (hint == AppHint::Terminal || has_error(text))
+            && has(&["fix", "error", "command", "run", "install", "solve", "theek"])
+            && !has_launch_action(&r)
+        {
             return Task::TerminalFix;
+        }
+        // Compound requests like "open whatsapp and reply to last chat" need the agent first.
+        if has_launch_action(&r) && is_action(&r) {
+            return Task::Agent;
         }
         if hint != AppHint::Terminal && has(&["reply", "respond", "answer", "jawab", "bol do"]) {
             return Task::Reply;
@@ -127,6 +144,9 @@ mod tests {
         assert_eq!(route(AppHint::Other, "x", 50, 20, Some("open youtube and play lofi")), Task::Agent);
         assert_eq!(route(AppHint::Chat, "x", 50, 20, Some("awaaz kam karo")), Task::Agent);
         assert_eq!(route(AppHint::Other, "x", 50, 20, Some("set a timer for 10 minutes")), Task::Agent);
+        assert_eq!(route(AppHint::Other, "x", 50, 20, Some("open whatsapp and reply to last chat")), Task::Agent);
+        assert_eq!(route(AppHint::Other, "x", 50, 20, Some("reply to last message")), Task::Reply);
+        assert_eq!(route(AppHint::Other, "error: cannot find module", 50, 20, Some("fix this")), Task::TerminalFix);
         assert_eq!(route(AppHint::Other, "x", 50, 20, Some("what is this page about")), Task::Generic);
     }
 }

@@ -30,6 +30,7 @@ fn key_code(k: &str) -> Option<(u32, String)> {
         "down" => Some((0x28, "Down")),
         "left" => Some((0x25, "Left")),
         "right" => Some((0x27, "Right")),
+        "prtsc" | "printscreen" | "snapshot" => Some((0x2C, "PrintScreen")),
         _ => None,
     };
     if let Some((c, n)) = named {

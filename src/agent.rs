@@ -27,7 +27,9 @@ pub enum Step {
     Rename { from: String, to: String },
     Move { from: String, to: String },
     SaveTable { path: String, rows: Vec<Vec<String>> },
+    ReplyChat { instruction: String },
     Volume { action: String, level: u32 },
+    Media { action: String },
     Brightness { level: u32 },
     Lock,
     Timer { minutes: f32, label: String },
@@ -61,8 +63,13 @@ impl Step {
                 Step::OpenUrl { url }
             }
             "web_search" | "search" => {
-                let site = s(v, "site").to_lowercase();
-                Step::WebSearch { query: need(s(v, "query"), "query")?, site: if site.is_empty() { "google".into() } else { site } }
+                let query = s(v, "query");
+                if query.is_empty() {
+                    Step::PressKeys { keys: "ctrl+l".into() }
+                } else {
+                    let site = s(v, "site").to_lowercase();
+                    Step::WebSearch { query, site: if site.is_empty() { "google".into() } else { site } }
+                }
             }
             "open_folder" | "open_file" => Step::OpenFolder { path: need(s(v, "path"), "path")? },
             "type_text" | "type" => Step::TypeText { text: need(s(v, "text"), "text")? },
@@ -78,6 +85,7 @@ impl Step {
                 let p = s(v, "path");
                 Step::SaveTable { path: if p.is_empty() { "Downloads".into() } else { p }, rows: vec![] }
             }
+            "reply_chat" | "reply_last" | "reply" => Step::ReplyChat { instruction: s(v, "instruction") },
             "volume" => {
                 let action = s(v, "action").to_lowercase();
                 let action = if action.is_empty() { "set".into() } else { action };
@@ -85,6 +93,17 @@ impl Step {
                     bail!("volume action must be up, down, mute or set");
                 }
                 Step::Volume { action, level: num(v, "level").unwrap_or(10.0).clamp(0.0, 100.0) as u32 }
+            }
+            "media" => {
+                let action = s(v, "action").to_lowercase();
+                let action = match action.as_str() {
+                    "play" | "pause" | "play_pause" | "toggle" | "" => "play_pause",
+                    "next" | "skip" => "next",
+                    "prev" | "previous" | "back" => "prev",
+                    "stop" => "stop",
+                    _ => bail!("media action must be play_pause, next, prev or stop"),
+                };
+                Step::Media { action: action.into() }
             }
             "brightness" => Step::Brightness { level: num(v, "level").unwrap_or(50.0).clamp(0.0, 100.0) as u32 },
             "lock" | "lock_screen" => Step::Lock,
@@ -116,10 +135,23 @@ impl Step {
             Step::Rename { from, to } => format!("Rename {from} → {to}"),
             Step::Move { from, to } => format!("Move {from} → {to}"),
             Step::SaveTable { path, rows } => format!("Save table ({} rows) to Excel in {path}", rows.len()),
+            Step::ReplyChat { instruction } => {
+                if instruction.is_empty() {
+                    "Read chat & paste reply draft".into()
+                } else {
+                    format!("Read chat & paste reply (\"{}\")", short(instruction, 40))
+                }
+            }
             Step::Volume { action, level } => match action.as_str() {
                 "mute" => "Mute / unmute".into(),
                 "set" => format!("Set volume to {level}%"),
                 a => format!("Volume {a} {level}%"),
+            },
+            Step::Media { action } => match action.as_str() {
+                "next" => "Next track".into(),
+                "prev" => "Previous track".into(),
+                "stop" => "Stop media".into(),
+                _ => "Play / pause media".into(),
             },
             Step::Brightness { level } => format!("Set brightness to {level}%"),
             Step::Lock => "Lock the screen".into(),
@@ -260,6 +292,7 @@ fn app_target(name: &str) -> String {
         "chrome" | "google chrome" => "chrome",
         "edge" | "microsoft edge" => "msedge",
         "brave" => "brave",
+        "firefox" | "mozilla firefox" => "firefox",
         "notepad" => "notepad",
         "calculator" | "calc" => "calc",
         "file explorer" | "explorer" | "files" => "explorer",
@@ -271,8 +304,16 @@ fn app_target(name: &str) -> String {
         "paint" => "mspaint",
         "settings" => "ms-settings:",
         "whatsapp" => "whatsapp:",
+        "telegram" => "tg:",
+        "discord" => "discord:",
+        "slack" => "slack:",
+        "teams" | "ms teams" | "microsoft teams" => "msteams:",
+        "outlook" => "outlook",
+        "vlc" => "vlc",
         "spotify" => "spotify:",
         "camera" => "microsoft.windows.camera:",
+        "snipping tool" | "screenshot" => "ms-screenclip:",
+        "clock" => "ms-clock:",
         "store" | "microsoft store" => "ms-windows-store:",
         "task manager" => "taskmgr",
         _ => return n.chars().filter(|c| c.is_alphanumeric() || " ._-:".contains(*c)).collect(),
@@ -300,6 +341,21 @@ fn open_url(url: &str) -> Result<()> {
     Ok(())
 }
 
+fn is_browser(target: &str) -> bool {
+    matches!(target, "chrome" | "msedge" | "brave" | "firefox")
+}
+
+fn open_url_in(browser: &str, url: &str) -> Result<()> {
+    let mut c = std::process::Command::new("cmd");
+    c.args(["/C", "start", "", browser, url]);
+    hide_window(&mut c);
+    let st = c.status().context("could not open URL in browser")?;
+    if !st.success() {
+        bail!("Windows couldn't open '{browser}'");
+    }
+    Ok(())
+}
+
 fn hide_window(_c: &mut std::process::Command) {
     #[cfg(windows)]
     {
@@ -320,6 +376,7 @@ pub fn execute(steps: &[Step], ex: &Exec) -> Result<String> {
     use crate::platform;
     let mut opened = false;
     let mut focused = false;
+    let mut opened_browser: Option<String> = None;
     for (i, step) in steps.iter().enumerate() {
         let n = i + 1;
         let ctx = || format!("step {n} ({})", step.label());
@@ -334,9 +391,36 @@ pub fn execute(steps: &[Step], ex: &Exec) -> Result<String> {
             }
         }
         match step {
-            Step::OpenApp { name } => launch(&app_target(name)).with_context(ctx)?,
-            Step::OpenUrl { url } => open_url(url).with_context(ctx)?,
-            Step::WebSearch { query, site } => open_url(&search_url(site, query)).with_context(ctx)?,
+            Step::OpenApp { name } => {
+                let target = app_target(name);
+                if is_browser(&target) {
+                    opened_browser = Some(target.clone());
+                    let next_is_url = matches!(
+                        steps.get(i + 1),
+                        Some(Step::OpenUrl { .. } | Step::WebSearch { .. })
+                    );
+                    if !next_is_url {
+                        launch(&target).with_context(ctx)?;
+                    }
+                } else {
+                    launch(&target).with_context(ctx)?;
+                }
+            }
+            Step::OpenUrl { url } => {
+                if let Some(b) = &opened_browser {
+                    open_url_in(b, url).with_context(ctx)?;
+                } else {
+                    open_url(url).with_context(ctx)?;
+                }
+            }
+            Step::WebSearch { query, site } => {
+                let url = search_url(site, query);
+                if let Some(b) = &opened_browser {
+                    open_url_in(b, &url).with_context(ctx)?;
+                } else {
+                    open_url(&url).with_context(ctx)?;
+                }
+            }
             Step::OpenFolder { path } => {
                 let p = resolve(path).with_context(ctx)?;
                 if !p.exists() {
@@ -394,7 +478,33 @@ pub fn execute(steps: &[Step], ex: &Exec) -> Result<String> {
                 let dir = resolve(path).with_context(ctx)?;
                 crate::actions::save_table_to(rows, &dir).with_context(ctx)?;
             }
+            Step::ReplyChat { instruction } => {
+                if opened {
+                    std::thread::sleep(Duration::from_millis(1600));
+                } else {
+                    platform::focus_window(ex.target_hwnd);
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                platform::init_thread();
+                let cap = platform::capture_foreground().with_context(ctx)?;
+                let ocr = platform::ocr(&cap.bgra, cap.width, cap.height).with_context(ctx)?;
+                let text = ocr.text();
+                let low_inst = instruction.trim().to_lowercase();
+                let generic_reply = low_inst.is_empty()
+                    || matches!(
+                        low_inst.as_str(),
+                        "reply" | "reply to last chat" | "reply to the last chat" | "reply to last message" | "reply to the last message"
+                    );
+                let req = if generic_reply { None } else { Some(instruction.as_str()) };
+                let tctx = crate::tasks::Ctx { request: req, memory: None };
+                let (_, action, _) = crate::tasks::reply(&crate::llm::Llm::new(), &ocr, cap.width, cap.height, &text, &tctx)
+                    .with_context(ctx)?;
+                if let crate::types::Action::Reply { text: reply_text } = action {
+                    crate::actions::paste_into(cap.hwnd, &reply_text, false).with_context(ctx)?;
+                }
+            }
             Step::Volume { action, level } => platform::volume(action, *level),
+            Step::Media { action } => platform::media(action),
             Step::Brightness { level } => {
                 let mut c = std::process::Command::new("powershell");
                 c.args([
@@ -450,6 +560,11 @@ mod tests {
         assert_eq!(steps.len(), 3);
         assert_eq!(steps[0].label(), "Search YouTube for \"lofi beats\"");
         assert_eq!(steps[1], Step::Volume { action: "set".into(), level: 40 });
+        assert!(parse_plan(&json!({
+            "summary": "Open WhatsApp and reply",
+            "steps": [{"tool": "open_app", "name": "whatsapp"}, {"tool": "reply_chat", "instruction": "reply to last chat"}]
+        })).is_ok());
+        assert!(parse_plan(&json!({"steps": [{"tool": "media", "action": "pause"}]})).is_ok());
         assert!(parse_plan(&json!({"steps": [{"tool": "run_shell", "cmd": "rm -rf /"}]})).is_err());
         assert!(parse_plan(&json!({"steps": [{"tool": "open_url", "url": "file:///C:/x"}]})).is_err());
         assert!(parse_plan(&json!({"steps": []})).is_err());

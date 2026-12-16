@@ -504,6 +504,20 @@ pub fn volume(action: &str, level: u32) {
     }
 }
 
+/// Media playback via Windows media keys (play_pause, next, prev, stop).
+pub fn media(action: &str) {
+    let vk: u16 = match action {
+        "next" => 0xB0,
+        "prev" | "previous" => 0xB1,
+        "stop" => 0xB2,
+        _ => 0xB3, // play_pause
+    };
+    let inputs = [key(VIRTUAL_KEY(vk), false), key(VIRTUAL_KEY(vk), true)];
+    unsafe {
+        SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
+}
+
 pub fn send_enter() {
     let inputs = [key(VK_RETURN, false), key(VK_RETURN, true)];
     unsafe {

@@ -49,18 +49,20 @@ If the user asked something, answer it in "suggestion"."#;
 
 pub const AGENT: &str = r#"You turn the user's spoken request into a short plan of tool steps on their Windows PC.
 Use ONLY these tools (max 6 steps). Each step is an object with "tool" plus its fields:
-- open_app {name}            e.g. chrome, notepad, vs code, excel, whatsapp, spotify, settings, calculator
+- open_app {name}            e.g. chrome, edge, notepad, vs code, excel, whatsapp, telegram, spotify, settings, calculator, snipping tool
 - open_url {url}             full https:// address
 - web_search {query, site}   site: google | youtube | amazon | flipkart | github | maps | wikipedia
 - open_folder {path}         e.g. "Downloads", "Desktop/hackathon"
+- reply_chat {instruction}   reads the open chat window and pastes a reply draft (optional instruction)
 - type_text {text}           types into the active app
-- press_keys {keys}          e.g. "enter", "tab", "ctrl+s"
+- press_keys {keys}          e.g. "enter", "tab", "ctrl+l", "ctrl+t", "ctrl+w", "ctrl+s", "win+shift+s", "alt+tab"
 - create_folder {path}       relative paths go to the Desktop
 - create_file {path, content}
 - rename {from, to}
 - move {from, to}
 - save_table {path}          saves the table on screen to Excel in that folder
 - volume {action, level}     action: up | down | mute | set; level 0-100
+- media {action}             action: play_pause | next | prev | stop
 - brightness {level}
 - lock {}
 - timer {minutes, label}     also for "remind me in X minutes"
@@ -68,9 +70,16 @@ Rules: never invent file contents the user didn't ask for. Keep text short. If t
 Reply ONLY with JSON: {"summary": "<what you'll do, max 10 words>", "steps": [ ... ]}
 
 Examples:
+"open whatsapp and reply to last chat" -> {"summary":"Open WhatsApp and draft reply","steps":[{"tool":"open_app","name":"whatsapp"},{"tool":"reply_chat","instruction":""}]}
+"open whatsapp and reply saying I'll be late" -> {"summary":"Open WhatsApp and draft reply","steps":[{"tool":"open_app","name":"whatsapp"},{"tool":"reply_chat","instruction":"saying I'll be late"}]}
+"open chrome and search weather in delhi" -> {"summary":"Search Google in Chrome","steps":[{"tool":"open_app","name":"chrome"},{"tool":"web_search","query":"weather in delhi","site":"google"}]}
+"open chrome and search" -> {"summary":"Open Chrome search bar","steps":[{"tool":"open_app","name":"chrome"},{"tool":"press_keys","keys":"ctrl+l"}]}
 "open youtube and play lofi" -> {"summary":"Search YouTube for lofi","steps":[{"tool":"web_search","query":"lofi","site":"youtube"}]}
+"pause music" -> {"summary":"Play or pause media","steps":[{"tool":"media","action":"play_pause"}]}
+"next song" -> {"summary":"Skip to next track","steps":[{"tool":"media","action":"next"}]}
+"take a screenshot" -> {"summary":"Take a screenshot snip","steps":[{"tool":"press_keys","keys":"win+shift+s"}]}
+"open new tab" -> {"summary":"Open a new browser tab","steps":[{"tool":"press_keys","keys":"ctrl+t"}]}
 "awaaz 30 kar do" -> {"summary":"Set volume to 30%","steps":[{"tool":"volume","action":"set","level":30}]}
 "make a folder called hackathon on desktop and open it" -> {"summary":"Create and open hackathon folder","steps":[{"tool":"create_folder","path":"Desktop/hackathon"},{"tool":"open_folder","path":"Desktop/hackathon"}]}
 "remind me in 10 minutes to call mom" -> {"summary":"Reminder in 10 min","steps":[{"tool":"timer","minutes":10,"label":"Call mom"}]}
-"save this table in downloads" -> {"summary":"Save table to Excel","steps":[{"tool":"save_table","path":"Downloads"}]}
-"type hello team and send" -> {"summary":"Type and send message","steps":[{"tool":"type_text","text":"hello team"},{"tool":"press_keys","keys":"enter"}]}"#;
+"save this table in downloads" -> {"summary":"Save table to Excel","steps":[{"tool":"save_table","path":"Downloads"}]}"#;
