@@ -209,9 +209,35 @@ fn status_pill(ui: &mut Ui, label: &str, state: Option<bool>, detail: &str) {
     });
 }
 
-fn stat(ui: &mut Ui, value: String, label: &str, color: Color32) {
-    card(ui, |ui| {
-        ui.label(RichText::new(value).size(26.0).strong().color(color));
+/// Status dot + label on one line (green running, red not running, grey unknown/off).
+fn dot_label(ui: &mut Ui, state: Option<bool>, label: &str) {
+    let c = match state {
+        Some(true) => pal().green,
+        Some(false) => pal().red,
+        None => pal().muted.gamma_multiply(0.6),
+    };
+    let tip = match state {
+        Some(true) => "Running",
+        Some(false) => "Not running",
+        None => "Off or checking",
+    };
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(8.0, 18.0), Sense::hover());
+        ui.painter().circle_filled(r.center(), 3.5, c);
+        ui.label(RichText::new(label).size(14.0).color(pal().text));
+    })
+    .response
+    .on_hover_text(tip);
+}
+
+fn small_heading(ui: &mut Ui, t: &str) {
+    ui.label(RichText::new(t).size(13.0).color(pal().muted));
+    ui.add_space(8.0);
+}
+
+fn big_number(ui: &mut Ui, value: String, label: &str, color: Color32) {
+    ui.vertical(|ui| {
+        ui.label(RichText::new(value).size(26.0).color(color));
         ui.label(RichText::new(label).color(pal().muted).size(12.5));
     });
 }
@@ -247,7 +273,7 @@ pub(crate) fn outline(ui: &mut Ui, text: &str) -> bool {
 
 fn model_combo(ui: &mut Ui, id: &str, value: &mut String, models: &[String], allow_same: bool) {
     let shown = if value.is_empty() { "Same as text model".to_string() } else { value.clone() };
-    egui::ComboBox::from_id_salt(id).width(280.0).selected_text(shown).show_ui(ui, |ui| {
+    egui::ComboBox::from_id_salt(id).width(316.0).selected_text(shown).show_ui(ui, |ui| {
         if allow_same {
             ui.selectable_value(value, String::new(), "Same as text model");
         }
@@ -362,27 +388,6 @@ impl Dashboard {
         }
     }
 
-    fn features(&mut self, ui: &mut Ui) {
-        card(ui, |ui| {
-            section(ui, "Features", "Switch things on or off. Changes apply instantly.");
-            let mut changed = false;
-            changed |= switch_row(ui, &mut self.edit.memory_enabled, "Memory",
-                "Remember what Lizi sees and what you approve, for more relevant answers");
-            ui.separator();
-            changed |= switch_row(ui, &mut self.edit.voice_enabled, "Voice",
-                &format!("{} to talk to Lizi (restart Lizi to start/stop the speech engine)", self.saved.voice_hotkey));
-            ui.separator();
-            changed |= switch_row(ui, &mut self.edit.tasks_enabled, "Tasks",
-                "Voice commands that do things: open apps, files, volume, timers…");
-            ui.separator();
-            changed |= switch_row(ui, &mut self.edit.explain_replies, "Explain before replying",
-                "Shows \"They: …\" so replies are more accurate (≈0.2 s slower)");
-            if changed {
-                self.save_switches();
-            }
-        });
-    }
-
     fn memory_page(&mut self, ui: &mut Ui) {
         if self.mem_loaded.map_or(true, |t| t.elapsed() > Duration::from_secs(3)) {
             let kind = (!self.mem_kind.is_empty()).then_some(self.mem_kind.as_str());
@@ -424,7 +429,7 @@ impl Dashboard {
         });
 
         ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.mem_filter).hint_text("Search memories…").desired_width(220.0));
+            let r = crate::kit::input(ui, "mem_search", &mut self.mem_filter, "Search memories…", 240.0);
             if r.changed() {
                 self.mem_loaded = None;
             }
@@ -482,76 +487,75 @@ impl Dashboard {
 
     fn overview(&mut self, ui: &mut Ui) {
         let st = self.status.lock().unwrap().clone();
+        ui.set_max_width(640.0);
         ui.heading("Overview");
-        ui.label(RichText::new("Everything runs on this laptop. Nothing is sent to the internet.").color(pal().muted));
-        ui.add_space(6.0);
+        ui.label(RichText::new("Everything runs on this laptop.").color(pal().muted));
+        ui.add_space(18.0);
 
-        self.features(ui);
+        // Status: one quiet line of dots.
         ui.horizontal(|ui| {
-            if outline(ui, "Run setup again") {
-                if let Ok(exe) = std::env::current_exe() {
-                    let _ = std::process::Command::new(exe).arg("--onboarding").spawn();
-                }
-            }
-            ui.label(RichText::new("Walks through engine, models, voice and shortcuts again.").color(pal().muted).size(12.5));
+            let n = st.models.len();
+            dot_label(ui, st.ollama, &format!("{} · {n} model{}", config::engine_name(&self.saved.engine), if n == 1 { "" } else { "s" }));
+            ui.add_space(22.0);
+            dot_label(ui, if self.saved.voice_enabled { st.whisper } else { None }, if self.saved.voice_enabled { "Voice" } else { "Voice off" });
+            ui.add_space(22.0);
+            dot_label(ui, Some(platform::own_hwnd().is_some()), "Lizi");
         });
-        ui.columns(3, |c| {
-            status_pill(&mut c[0], config::engine_name(&self.saved.engine), st.ollama, &format!("{} models · {}", st.models.len(), config::llm_url()));
-            status_pill(&mut c[1], "Whisper (voice)", st.whisper, &config::whisper_url());
-            status_pill(&mut c[2], "Lizi", Some(platform::own_hwnd().is_some()), "tray app with shortcuts");
-        });
+        ui.add_space(28.0);
 
+        // Speed: three numbers and the chart.
         let totals: Vec<f64> = self.runs.iter().map(|r| r.total_ms).collect();
         let under = totals.iter().filter(|t| **t < TARGET_MS).count();
         let pct = if totals.is_empty() { 0.0 } else { under as f64 * 100.0 / totals.len() as f64 };
         let p50 = percentile(totals.clone(), 0.5);
-        let p95 = percentile(totals.clone(), 0.95);
         let col = |ms: f64| if ms < TARGET_MS { pal().green } else { pal().amber };
-
-        ui.add_space(4.0);
-        ui.columns(4, |c| {
-            stat(&mut c[0], format!("{}", totals.len()), "runs", pal().text);
-            stat(&mut c[1], format!("{:.2} s", p50 / 1000.0), "median (p50)", col(p50));
-            stat(&mut c[2], format!("{:.2} s", p95 / 1000.0), "p95", col(p95));
-            stat(&mut c[3], format!("{pct:.0}%"), "under 1.5 s", if pct >= 80.0 { pal().green } else { pal().amber });
+        small_heading(ui, "Speed");
+        ui.horizontal(|ui| {
+            let empty = totals.is_empty();
+            big_number(ui, if empty { "–".into() } else { format!("{:.2} s", p50 / 1000.0) }, "typical reply", if empty { pal().muted } else { col(p50) });
+            ui.add_space(44.0);
+            big_number(ui, if empty { "–".into() } else { format!("{pct:.0}%") }, "under 1.5 s", if empty { pal().muted } else if pct >= 80.0 { pal().green } else { pal().amber });
+            ui.add_space(44.0);
+            big_number(ui, totals.len().to_string(), "runs", pal().text);
         });
+        ui.add_space(12.0);
+        self.chart(ui);
+        ui.add_space(30.0);
 
-        ui.add_space(4.0);
-        card(ui, |ui| {
-            section(ui, "Last 40 runs", "Total time per run. The line is the 1.5 s target.");
-            self.chart(ui);
-        });
-
-        ui.add_space(4.0);
-        card(ui, |ui| {
-            section(ui, "By task", "");
-            let mut tasks: Vec<String> = self.runs.iter().map(|r| r.task.clone()).collect();
-            tasks.sort();
-            tasks.dedup();
-            egui::Grid::new("bytask").num_columns(4).spacing(vec2(28.0, 8.0)).show(ui, |ui| {
-                for h in ["Task", "Runs", "Median", "Fastest"] {
-                    ui.label(RichText::new(h).color(pal().muted).size(12.5));
-                }
-                ui.end_row();
-                for t in tasks {
-                    let v: Vec<f64> = self.runs.iter().filter(|r| r.task == t).map(|r| r.total_ms).collect();
-                    let med = percentile(v.clone(), 0.5);
-                    let min = v.iter().cloned().fold(f64::MAX, f64::min);
-                    ui.label(&t);
-                    ui.label(v.len().to_string());
-                    ui.label(RichText::new(format!("{:.2} s", med / 1000.0)).color(col(med)));
-                    ui.label(format!("{:.2} s", min / 1000.0));
-                    ui.end_row();
-                }
+        // Features: one line each; details on hover.
+        small_heading(ui, "Features");
+        let mut changed = false;
+        let voice_tip = format!("{} to talk to Lizi. Restart Lizi to start or stop the speech engine.", self.saved.voice_hotkey);
+        for (on, name, tip) in [
+            (&mut self.edit.memory_enabled, "Memory", "Remember what Lizi sees and what you approve, for more relevant answers"),
+            (&mut self.edit.voice_enabled, "Voice", voice_tip.as_str()),
+            (&mut self.edit.tasks_enabled, "Tasks", "Voice commands that do things: open apps, files, volume, timers"),
+            (&mut self.edit.explain_replies, "Explain before replying", "Shows \"They: …\" so replies are more accurate (about 0.2 s slower)"),
+        ] {
+            ui.horizontal(|ui| {
+                ui.set_min_height(38.0);
+                ui.label(RichText::new(name).size(14.5)).on_hover_text(tip);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    changed |= switch(ui, on);
+                });
             });
-        });
+        }
+        if changed {
+            self.save_switches();
+        }
+        ui.add_space(24.0);
+        if crate::kit::button_ex(ui, "Run setup again", crate::kit::Variant::Ghost, crate::kit::Size::Sm, true).clicked() {
+            if let Ok(exe) = std::env::current_exe() {
+                let _ = std::process::Command::new(exe).arg("--onboarding").spawn();
+            }
+        }
     }
 
     fn chart(&self, ui: &mut Ui) {
         let runs: Vec<&Run> = self.runs.iter().rev().take(40).collect::<Vec<_>>().into_iter().rev().collect();
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 170.0), Sense::hover());
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 120.0), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(rect, 10.0, pal().field);
+        p.rect_filled(rect, 10.0, pal().field.gamma_multiply(0.6));
         if runs.is_empty() {
             p.text(rect.center(), egui::Align2::CENTER_CENTER, "No runs yet. Press your shortcut in any app.", egui::FontId::proportional(13.0), pal().muted);
             return;
@@ -683,7 +687,8 @@ impl Dashboard {
                     self.edit.llm_url = url.to_string();
                 }
             }
-            ui.add(egui::TextEdit::singleline(&mut self.edit.llm_url).desired_width(340.0).font(egui::TextStyle::Monospace));
+            ui.add_space(10.0);
+            crate::kit::input(ui, "llm_url", &mut self.edit.llm_url, "http://127.0.0.1:11434", 340.0);
             if let Some(p) = config::url_problem(&self.edit.llm_url) {
                 ui.label(RichText::new(p.to_string()).color(pal().amber).size(12.5));
             }
@@ -714,7 +719,7 @@ impl Dashboard {
         status_pill(ui, "Whisper server", whisper, "Started automatically from the whisper folder when the address is local (run setup.bat once).");
         card(ui, |ui| {
             section(ui, "Speech server address", "whisper.cpp server (host:port). Restart Lizi after changing it.");
-            ui.add(egui::TextEdit::singleline(&mut self.edit.whisper_url).desired_width(300.0).font(egui::TextStyle::Monospace));
+            crate::kit::input(ui, "whisper_url", &mut self.edit.whisper_url, "http://127.0.0.1:8178", 340.0);
             if let Some(p) = config::url_problem(&self.edit.whisper_url) {
                 ui.label(RichText::new(p.to_string()).color(pal().amber).size(12.5));
             }
@@ -752,6 +757,16 @@ impl Dashboard {
                     self.toast("Theme applied", true);
                 }
             }
+        });
+        card(ui, |ui| {
+            section(ui, "Hide replies automatically", "The card closes after this many seconds without you touching it. Hovering or typing restarts the count.");
+            ui.horizontal(|ui| {
+                let mut v = self.edit.auto_hide_secs as f32;
+                ui.add(egui::Slider::new(&mut v, 0.0..=60.0).step_by(1.0).show_value(false));
+                self.edit.auto_hide_secs = v as u32;
+                let t = if self.edit.auto_hide_secs == 0 { "Never".to_string() } else { format!("{} s", self.edit.auto_hide_secs) };
+                ui.label(RichText::new(t).strong());
+            });
         });
         card(ui, |ui| {
             section(ui, "Island glass", "Lower = more see-through (harder to read over busy wallpapers).");

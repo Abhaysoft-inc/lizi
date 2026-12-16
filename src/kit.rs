@@ -4,7 +4,7 @@
 //! the egui visuals for inputs and selects. Colours come from `theme::pal()`.
 
 use crate::theme::pal;
-use eframe::egui::{self, pos2, vec2, Align2, Color32, FontId, Rect, Response, RichText, Rounding, Sense, Shadow, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontId, Rect, Response, RichText, Rounding, Sense, Shadow, Stroke, Ui};
 
 /// rounded-md / rounded-lg / rounded-xl (Rust/UI radius scale).
 pub const R_MD: f32 = 8.0;
@@ -74,7 +74,8 @@ pub fn button_ex(ui: &mut Ui, text: &str, variant: Variant, size: Size, enabled:
             painter.rect_filled(r.translate(vec2(0.0, 1.0)), R_MD, Color32::from_black_alpha(if p.dark { 40 } else { 14 }));
         }
         painter.rect(r, R_MD, fill, stroke);
-        painter.galley(r.center() - galley.size() / 2.0, galley, fg);
+        let top = top_for_centre(&galley, 14.0, r.center().y);
+        painter.galley(pos2(r.center().x - galley.size().x / 2.0, top), galley, fg);
         if resp.has_focus() {
             painter.rect_stroke(r.expand(2.0), R_MD + 2.0, Stroke::new(2.0_f32, p.blue.gamma_multiply(0.5))); // focus ring
         }
@@ -111,12 +112,15 @@ pub fn button_kbd(ui: &mut Ui, text: &str, key: &str, variant: Variant, enabled:
     let alpha = if enabled { 1.0 } else { 0.5 };
     let painter = ui.painter();
     painter.rect(rect, R_MD, fill.gamma_multiply(alpha), stroke);
-    let ty = rect.center().y - g.size().y / 2.0;
-    painter.galley(pos2(rect.left() + 14.0, ty), g.clone(), fg.gamma_multiply(alpha));
-    // <Kbd>: small bordered key cap
-    let kr = Rect::from_min_size(pos2(rect.left() + 14.0 + g.size().x + 8.0, rect.center().y - 9.0), vec2(kw, 18.0));
+    // Centre text by its glyphs, not its line box: fonts like Segoe UI carry extra
+    // leading, which made the label sit lower than the key cap.
+    let cy = rect.center().y;
+    painter.galley(pos2(rect.left() + 14.0, top_for_centre(&g, 14.0, cy)), g.clone(), fg.gamma_multiply(alpha));
+    // <Kbd>: small bordered key cap, centred on the same line
+    let kr = Rect::from_min_size(pos2(rect.left() + 14.0 + g.size().x + 8.0, cy - 9.5), vec2(kw, 19.0));
     painter.rect(kr, 4.0, fg.gamma_multiply(0.12 * alpha), Stroke::new(1.0_f32, fg.gamma_multiply(0.25 * alpha)));
-    painter.galley(kr.center() - kg.size() / 2.0, kg, fg.gamma_multiply(0.8 * alpha));
+    let kx = kr.center().x - kg.size().x / 2.0;
+    painter.galley(pos2(kx, top_for_centre(&kg, 11.0, cy)), kg, fg.gamma_multiply(0.8 * alpha));
     let clicked = resp.clicked();
     if enabled {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -124,13 +128,21 @@ pub fn button_kbd(ui: &mut Ui, text: &str, key: &str, variant: Variant, enabled:
     clicked
 }
 
+/// Galley top y that puts the text's visual middle (half the cap height above the
+/// baseline) at `centre_y`, whatever leading the font has.
+pub fn top_for_centre(g: &egui::Galley, size: f32, centre_y: f32) -> f32 {
+    let baseline = g.rows.first().and_then(|r| r.glyphs.first()).map_or(g.size().y * 0.78, |gl| gl.pos.y);
+    centre_y + size * 0.36 - baseline
+}
+
 /// Standalone key cap (Rust/UI `Kbd`): small bordered monospace label.
 pub fn kbd(ui: &mut Ui, key: &str) -> Response {
     let p = pal();
     let g = ui.painter().layout_no_wrap(key.to_owned(), FontId::monospace(11.5), p.text);
-    let (rect, resp) = ui.allocate_exact_size(g.size() + vec2(12.0, 6.0), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 12.0, 20.0), Sense::hover());
     ui.painter().rect(rect, 5.0, p.secondary, Stroke::new(1.0_f32, p.border));
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, p.text);
+    let top = top_for_centre(&g, 11.5, rect.center().y);
+    ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, top), g, p.text);
     resp
 }
 
@@ -142,6 +154,46 @@ pub enum BadgeVariant {
     Success,
     Warning,
     Destructive,
+}
+
+/// Input (Rust/UI `Input`): `h-9 rounded-md border border-input px-3 text-sm`, with a
+/// soft focus ring instead of egui's thin blue outline. Same height as a ComboBox
+/// row, so fields and dropdowns line up.
+pub fn input(ui: &mut Ui, salt: &str, text: &mut String, hint: &str, width: f32) -> Response {
+    let p = pal();
+    let id = ui.id().with(("kit_input", salt));
+    let (rect, frame_resp) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
+    let focused = ui.memory(|m| m.has_focus(id));
+    let hovered = frame_resp.hovered() || ui.rect_contains_pointer(rect);
+    let fill = if p.dark { p.input.gamma_multiply(0.3) } else { p.card };
+    if focused {
+        ui.painter().rect_stroke(rect.expand(2.0), R_MD + 2.0, Stroke::new(3.0_f32, p.text.gamma_multiply(0.10)));
+    }
+    let stroke = if focused {
+        Stroke::new(1.0_f32, p.muted)
+    } else if hovered {
+        Stroke::new(1.0_f32, p.muted.gamma_multiply(0.55))
+    } else {
+        Stroke::new(1.0_f32, p.input)
+    };
+    ui.painter().rect(rect, R_MD, fill, stroke);
+    let inner = rect.shrink2(vec2(12.0, 0.0));
+    let resp = ui.put(
+        inner,
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .frame(false)
+            .hint_text(RichText::new(hint).color(p.muted))
+            .font(FontId::proportional(14.0))
+            .text_color(p.text)
+            .vertical_align(Align::Center)
+            .margin(vec2(0.0, 0.0))
+            .desired_width(inner.width()),
+    );
+    if frame_resp.clicked() {
+        resp.request_focus();
+    }
+    resp.on_hover_cursor(egui::CursorIcon::Text)
 }
 
 /// Badge: `rounded-md px-2 py-0.5 text-xs font-medium`.

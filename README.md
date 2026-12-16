@@ -45,10 +45,10 @@ Built in Rust for the Kaya hackathon (PS4: *A private AI helper that sees your s
 **Memory:** Lizi remembers short notes of what it saw, plus the replies, fixes and tasks you approved, so answers fit your context. It uses keyword search (SQLite FTS5) and meaning search (local embeddings), and recall takes about 20–40 ms. It's stored only on your laptop.
 
 **Dashboard:** right-click the tray icon → **Dashboard & settings…**
-- Live status and your timing stats (p50, p95, % under 1.5 s)
+- Status, your typical reply time and a chart of recent runs
 - On/off switches for Memory, Voice, Tasks and "Explain before replying"
 - Shortcuts (click Change and press the keys), models, voice settings
-- Theme (Night or Day) and glass opacity
+- Theme (Night or Day), glass opacity, and how long a reply card stays before it hides itself (10 s by default, or never)
 - A memory viewer with search and delete, and run history
 
 | Overview | Memory |

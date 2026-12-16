@@ -46,6 +46,8 @@ pub struct Settings {
     pub tasks_enabled: bool,
     /// Replies first explain what the other person said ("They: …"). More accurate, ~0.2 s slower.
     pub explain_replies: bool,
+    /// Hide a reply / result card after this many idle seconds (0 = never).
+    pub auto_hide_secs: u32,
     /// "dark" (Night, the website look) or "light" (Day).
     pub theme: String,
 }
@@ -73,6 +75,7 @@ impl Default for Settings {
             voice_enabled: true,
             tasks_enabled: true,
             explain_replies: true,
+            auto_hide_secs: 10,
             theme: "dark".into(),
         }
     }

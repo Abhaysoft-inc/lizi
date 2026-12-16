@@ -20,8 +20,19 @@ fn supports_think(model: &str) -> bool {
     model.starts_with("qwen3:")
 }
 
+/// Short text for an error shown on the island: the "not running" message on its
+/// own, without the raw network error chain under it.
+pub fn friendly(e: &anyhow::Error) -> String {
+    let top = e.to_string();
+    if top.contains("isn't running at") {
+        top
+    } else {
+        format!("{e:#}")
+    }
+}
+
 fn unreachable(url: &str) -> String {
-    format!("{} isn't reachable at {url}. Is it running?", config::engine_name(&crate::settings::get().engine))
+    format!("{} isn't running at {}. Start it and try again.", config::engine_name(&crate::settings::get().engine), url.trim_start_matches("http://"))
 }
 
 impl Llm {

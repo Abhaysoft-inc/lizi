@@ -31,6 +31,8 @@ const ANIM: f32 = 0.22;
 pub struct App {
     shared: Arc<Shared>,
     seen_gen: u64,
+    /// Last time the user touched the card (hover, keys, focus): auto-hide counts from here.
+    last_touch: Instant,
     edit: String,
     content_h: f32,
     moving: bool,
@@ -236,6 +238,7 @@ impl App {
         Self {
             shared,
             seen_gen: u64::MAX,
+            last_touch: Instant::now(),
             edit: String::new(),
             content_h: PILL_H,
             moving: false,
@@ -475,12 +478,32 @@ impl eframe::App for App {
         let (phase, generation) = self.shared.get();
         if generation != self.seen_gen {
             self.seen_gen = generation;
+            self.last_touch = Instant::now();
             if let Phase::Ready(p) = &phase {
                 self.edit = match &p.action {
                     Action::Command { cmd, .. } => cmd.clone(),
                     Action::Reply { text } | Action::Copy { text } => text.clone(),
                     Action::Table { .. } | Action::Plan { .. } => String::new(),
                 };
+            }
+        }
+
+        // Reply / result cards hide after N idle seconds (Dashboard → Appearance).
+        // Any hover, key press or typing in the card restarts the count.
+        if matches!(phase, Phase::Ready(_) | Phase::Error(_)) && !self.moving {
+            let secs = crate::settings::get().auto_hide_secs;
+            let busy = ctx.input(|i| i.pointer.has_pointer() || !i.events.is_empty()) || ctx.memory(|m| m.focused().is_some());
+            if busy {
+                self.last_touch = Instant::now();
+            }
+            if secs > 0 {
+                let deadline = self.last_touch + std::time::Duration::from_secs(secs as u64);
+                let now = Instant::now();
+                if now >= deadline {
+                    self.close();
+                    return;
+                }
+                ctx.request_repaint_after(deadline - now);
             }
         }
 
