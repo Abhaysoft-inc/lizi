@@ -121,7 +121,7 @@ fn paint_glass(ui: &Ui, rect: Rect, radius: f32) {
         }
     }
     p.add(egui::Shape::mesh(mesh));
-    p.rect_stroke(rect, radius, Stroke::new(1.0_f32, if pal().dark { Color32::from_white_alpha(34) } else { Color32::from_rgba_unmultiplied(214, 150, 120, 150) }));
+    p.rect_stroke(rect, radius, Stroke::new(1.0_f32, if pal().dark { Color32::from_white_alpha(28) } else { Color32::from_black_alpha(46) }));
     // Bright top edge, like light hitting glass.
     p.line_segment(
         [pos2(rect.min.x + radius, rect.min.y + 0.5), pos2(rect.max.x - radius, rect.min.y + 0.5)],
@@ -129,29 +129,39 @@ fn paint_glass(ui: &Ui, rect: Rect, radius: f32) {
     );
 }
 
-/// Preview only: a colourful fake desktop behind the island.
+/// Preview only (LIZI_DEMO_BG): a calm night-sky backdrop (the website's card) behind
+/// the island, so screenshots show the glass without a busy wallpaper.
 fn paint_demo_wallpaper(ctx: &egui::Context) {
     let p = ctx.layer_painter(egui::LayerId::background());
     let r = ctx.screen_rect();
+    let (top, bottom, glow) = if pal().dark {
+        (Color32::from_rgb(29, 38, 56), Color32::from_rgb(8, 9, 13), (96, 126, 190))
+    } else {
+        (Color32::from_rgb(246, 248, 252), Color32::from_rgb(214, 222, 238), (255, 255, 255))
+    };
     let mut mesh = egui::epaint::Mesh::default();
-    let (tl, tr, bl, br) = (
-        Color32::from_rgb(40, 60, 140),
-        Color32::from_rgb(200, 80, 120),
-        Color32::from_rgb(20, 120, 110),
-        Color32::from_rgb(240, 170, 60),
-    );
-    mesh.colored_vertex(r.left_top(), tl);
-    mesh.colored_vertex(r.right_top(), tr);
-    mesh.colored_vertex(r.left_bottom(), bl);
-    mesh.colored_vertex(r.right_bottom(), br);
+    mesh.colored_vertex(r.left_top(), top);
+    mesh.colored_vertex(r.right_top(), top);
+    mesh.colored_vertex(r.left_bottom(), bottom);
+    mesh.colored_vertex(r.right_bottom(), bottom);
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(1, 3, 2);
     p.add(egui::Shape::mesh(mesh));
-    for i in 0..14 {
-        let y = 30.0 + i as f32 * 34.0;
-        p.text(pos2(30.0, y), egui::Align2::LEFT_TOP, "fn main() { let window = capture(); ocr(window); }",
-            egui::FontId::monospace(14.0), Color32::from_white_alpha(200));
+    // Soft glow: one radial gradient (triangle fan, colour fades to clear at the edge).
+    let c = pos2(r.right() - r.width() * 0.2, r.bottom() - r.height() * 0.1);
+    let rad = r.width() * 0.6;
+    let centre = Color32::from_rgba_unmultiplied(glow.0, glow.1, glow.2, if pal().dark { 46 } else { 120 });
+    let mut fan = egui::epaint::Mesh::default();
+    fan.colored_vertex(c, centre);
+    let n = 96;
+    for i in 0..=n {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+        fan.colored_vertex(pos2(c.x + rad * a.cos(), c.y + rad * a.sin()), Color32::TRANSPARENT);
+        if i > 0 {
+            fan.add_triangle(0, i as u32, i as u32 + 1);
+        }
     }
+    p.add(egui::Shape::mesh(fan));
 }
 
 static AVATAR: std::sync::OnceLock<egui::TextureHandle> = std::sync::OnceLock::new();
@@ -190,7 +200,7 @@ fn voice_bars(ui: &mut Ui, level: f32) {
         let h = (rect.height() * amp * k).max(3.0);
         let x = rect.min.x + 4.0 + i as f32 * 9.0;
         let r = Rect::from_center_size(pos2(x, rect.center().y), vec2(4.0, h));
-        ui.painter().rect_filled(r, 2.0, pal().red.linear_multiply(0.9));
+        ui.painter().rect_filled(r, 2.0, pal().text.linear_multiply(0.9));
     }
 }
 

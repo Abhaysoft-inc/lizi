@@ -1,4 +1,4 @@
-// Gives lizi.exe the cat icon in Explorer, the taskbar and Alt+Tab.
+// Gives lizi.exe the Lizi island icon in Explorer, the taskbar and Alt+Tab.
 fn main() {
     println!("cargo:rerun-if-changed=assets/lizi.ico");
     println!("cargo:rerun-if-changed=build.rs");

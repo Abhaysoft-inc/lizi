@@ -1,6 +1,7 @@
-//! Lizi's cat icon, embedded in the exe (no files needed at runtime).
+//! Lizi's icon (the website's black island with two glowing eyes), embedded in the
+//! exe (no files needed at runtime).
 //! - `assets/lizi_256.png`: the full rounded-square icon (window / taskbar)
-//! - `assets/lizi_face_128.png`: round face crop (tray icon and island avatar,
+//! - `assets/lizi_face_128.png`: round face (tray icon and island avatar,
 //!   readable even at 16 px)
 
 use eframe::egui;

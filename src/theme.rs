@@ -1,6 +1,6 @@
-//! Lizi's colours, taken from the app icon: peach tile, cream fur, pink headphones,
-//! sage-green sweater, teal ear cups, orange tabby, warm brown outlines.
-//! Two variants: "dark" (cozy cocoa glass, default) and "light" (peach, like the icon).
+//! Lizi's colours, taken from the Lizi website: a black island with white ink on a
+//! night-sky card, white buttons, one blue for selection, a soft green for "ready".
+//! Two variants: "dark" (Night, the default and the website look) and "light" (Day).
 
 use eframe::egui::Color32;
 
@@ -11,20 +11,20 @@ pub struct Palette {
     pub glass: (u8, u8, u8),
     pub text: Color32,
     pub muted: Color32,
-    /// Main button fill + its text.
+    /// Main button fill + its text (white on black in Night, black on white in Day).
     pub primary: Color32,
     pub on_primary: Color32,
-    /// Success / "fast" (sage green).
+    /// Success / "fast" (status green).
     pub green: Color32,
-    /// Slow / warning (warm orange).
+    /// Slow / warning (amber).
     pub amber: Color32,
-    /// Error / listening (headphone pink-red).
+    /// Error / recording.
     pub red: Color32,
-    /// Accent (teal ear cups).
+    /// Accent: selection and "working" (the website's selection blue).
     pub blue: Color32,
     /// Text on a coloured chip.
     pub ink: Color32,
-    /// Overlay tint for boxes & secondary buttons (white on dark, brown on light).
+    /// Overlay tint for boxes & secondary buttons (white on dark, ink on light).
     tint: (u8, u8, u8),
     /// Dashboard surfaces.
     pub bg: Color32,
@@ -44,45 +44,45 @@ impl Palette {
     }
 }
 
-pub const COZY_DARK: Palette = Palette {
+pub const NIGHT: Palette = Palette {
     dark: true,
-    glass: (46, 31, 27), // cocoa
-    text: Color32::from_rgb(253, 242, 230), // cream fur
-    muted: Color32::from_rgb(214, 182, 164),
-    primary: Color32::from_rgb(248, 196, 168), // peach tile
-    on_primary: Color32::from_rgb(70, 40, 30),
-    green: Color32::from_rgb(156, 204, 150), // sage sweater
-    amber: Color32::from_rgb(242, 168, 92), // tabby orange
-    red: Color32::from_rgb(240, 120, 140), // pink headphones
-    blue: Color32::from_rgb(120, 196, 190), // teal ear cups
-    ink: Color32::from_rgb(52, 32, 26),
-    tint: (255, 240, 228),
-    bg: Color32::from_rgb(33, 23, 21),
-    side: Color32::from_rgb(42, 29, 26),
-    card: Color32::from_rgb(54, 38, 34),
-    field: Color32::from_rgb(64, 46, 41),
+    glass: (0, 0, 0), // the island is pure black, like the mascot
+    text: Color32::from_rgb(243, 244, 246),
+    muted: Color32::from_rgb(143, 150, 164),
+    primary: Color32::from_rgb(255, 255, 255),
+    on_primary: Color32::from_rgb(0, 0, 0),
+    green: Color32::from_rgb(48, 217, 118),
+    amber: Color32::from_rgb(255, 182, 72),
+    red: Color32::from_rgb(255, 107, 107),
+    blue: Color32::from_rgb(58, 138, 255),
+    ink: Color32::from_rgb(8, 9, 13),
+    tint: (243, 244, 246),
+    bg: Color32::from_rgb(8, 9, 13), // night-sky card
+    side: Color32::from_rgb(13, 14, 19),
+    card: Color32::from_rgb(20, 21, 25), // the website's panel
+    field: Color32::from_rgb(31, 33, 40),
 };
 
-pub const COZY_LIGHT: Palette = Palette {
+pub const DAY: Palette = Palette {
     dark: false,
-    glass: (253, 236, 224), // light peach
-    text: Color32::from_rgb(78, 46, 34), // brown outline
-    muted: Color32::from_rgb(146, 104, 86),
-    primary: Color32::from_rgb(112, 160, 118), // sage sweater
-    on_primary: Color32::from_rgb(255, 250, 242),
-    green: Color32::from_rgb(92, 150, 98),
-    amber: Color32::from_rgb(214, 128, 52),
-    red: Color32::from_rgb(214, 88, 112),
-    blue: Color32::from_rgb(62, 150, 146),
-    ink: Color32::from_rgb(255, 250, 242),
-    tint: (120, 70, 50),
-    bg: Color32::from_rgb(253, 246, 238),
-    side: Color32::from_rgb(250, 228, 212),
-    card: Color32::from_rgb(255, 252, 248),
-    field: Color32::from_rgb(248, 236, 226),
+    glass: (255, 255, 255),
+    text: Color32::from_rgb(15, 17, 22),
+    muted: Color32::from_rgb(96, 104, 120),
+    primary: Color32::from_rgb(0, 0, 0),
+    on_primary: Color32::from_rgb(255, 255, 255),
+    green: Color32::from_rgb(0, 150, 84),
+    amber: Color32::from_rgb(196, 116, 0),
+    red: Color32::from_rgb(214, 60, 60),
+    blue: Color32::from_rgb(10, 108, 255),
+    ink: Color32::from_rgb(255, 255, 255),
+    tint: (20, 24, 36),
+    bg: Color32::from_rgb(244, 246, 250),
+    side: Color32::from_rgb(235, 238, 244),
+    card: Color32::from_rgb(255, 255, 255),
+    field: Color32::from_rgb(229, 233, 240),
 };
 
 /// Current palette from settings (`theme`: "dark" or "light").
 pub fn pal() -> Palette {
-    if crate::settings::get().theme == "light" { COZY_LIGHT } else { COZY_DARK }
+    if crate::settings::get().theme == "light" { DAY } else { NIGHT }
 }
