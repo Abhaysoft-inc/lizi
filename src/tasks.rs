@@ -27,9 +27,10 @@ fn with_request(ctx: &Ctx, body: &str) -> String {
         u.push_str(m);
         u.push_str("\n\n");
     }
-    match ctx.request {
-        Some(r) => u.push_str(&format!("User asked: {r}\n\nScreen text:\n{body}")),
-        None => u.push_str(body),
+    match (ctx.request, ctx.memory.is_some()) {
+        (Some(r), _) => u.push_str(&format!("User asked: {r}\n\nCurrent screen text (answer about this):\n{body}")),
+        (None, true) => u.push_str(&format!("Current screen text (answer about this):\n{body}")),
+        (None, false) => u.push_str(body),
     }
     u
 }
