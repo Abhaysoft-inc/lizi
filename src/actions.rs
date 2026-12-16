@@ -29,16 +29,15 @@ pub fn copy(text: &str) -> Result<()> {
     clipboard_set(text)
 }
 
-pub fn run_in_new_console(cmd: &str, shell: &str) -> Result<()> {
-    platform::spawn_console(cmd, shell)
-}
 
-pub fn table_tsv(rows: &[Vec<String>]) -> String {
-    rows.iter().map(|r| r.join("\t")).collect::<Vec<_>>().join("\n")
-}
 
-/// Writes rows to Downloads\drishti_table_<time>.xlsx and opens it.
+/// Writes rows to Downloads\lizi_table_<time>.xlsx and opens it.
 pub fn save_table(rows: &[Vec<String>]) -> Result<std::path::PathBuf> {
+    save_table_to(rows, &platform::downloads_dir())
+}
+
+/// Writes rows to <dir>\lizi_table_<time>.xlsx and opens it.
+pub fn save_table_to(rows: &[Vec<String>], dir: &std::path::Path) -> Result<std::path::PathBuf> {
     use rust_xlsxwriter::{Format, Workbook};
     let mut wb = Workbook::new();
     let ws = wb.add_worksheet();
@@ -55,10 +54,9 @@ pub fn save_table(rows: &[Vec<String>]) -> Result<std::path::PathBuf> {
             }
         }
     }
-    let dir = platform::downloads_dir();
-    std::fs::create_dir_all(&dir)?;
+    std::fs::create_dir_all(dir)?;
     let path = dir.join(format!(
-        "drishti_table_{}.xlsx",
+        "lizi_table_{}.xlsx",
         chrono::Local::now().format("%Y%m%d_%H%M%S")
     ));
     wb.save(&path)?;

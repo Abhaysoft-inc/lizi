@@ -6,9 +6,27 @@ use anyhow::{Context, Result};
 use std::sync::Mutex;
 use std::time::Duration;
 
+/// True if something is listening on the whisper port.
+fn server_up() -> bool {
+    let addr: std::net::SocketAddr = ([127, 0, 0, 1], config::WHISPER_PORT).into();
+    std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
+}
+
 /// Sends 16 kHz mono WAV bytes to whisper-server and returns the text.
 pub fn transcribe(wav: Vec<u8>) -> Result<String> {
     use reqwest::blocking::multipart::{Form, Part};
+    // Check first: a refused connection otherwise surfaces as a confusing body error.
+    if !server_up() {
+        match config::whisper_dir() {
+            None => anyhow::bail!(
+                "Voice isn't set up yet. Run setup.bat once (it downloads whisper.cpp and the speech model), then restart Lizi."
+            ),
+            Some(d) => anyhow::bail!(
+                "Whisper server isn't running. Check that {} has whisper-server.exe and a ggml-*.bin model, then restart Lizi.",
+                d.display()
+            ),
+        }
+    }
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
         .no_proxy()
@@ -22,7 +40,7 @@ pub fn transcribe(wav: Vec<u8>) -> Result<String> {
         .post(config::WHISPER_URL)
         .multipart(form)
         .send()
-        .context("Whisper server not running on 127.0.0.1:8178 (see README → Voice)")?
+        .context("Whisper server dropped the request (it may still be loading the model). Try again in a few seconds.")?
         .error_for_status()?
         .json()?;
     Ok(clean(v["text"].as_str().unwrap_or("")))

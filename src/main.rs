@@ -3,13 +3,17 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
+mod agent;
 mod audio;
 mod chat;
 mod config;
 mod dashboard;
 mod demo;
+mod fonts;
 mod hotkey;
+mod icons;
 mod llm;
+mod memory;
 mod metrics;
 mod pipeline;
 mod platform;
@@ -20,6 +24,7 @@ mod settings;
 mod stt;
 mod table;
 mod tasks;
+mod theme;
 mod tray;
 mod types;
 mod ui;
@@ -30,8 +35,9 @@ use types::{Phase, Shared};
 
 fn main() -> eframe::Result<()> {
     platform::init_dpi();
+    settings::migrate_old_data(); // keep settings + memory from the "Drishti" days
 
-    // `drishti.exe --dashboard`: the settings / stats window (opened from the tray).
+    // `lizi.exe --dashboard`: the settings / stats window (opened from the tray).
     if std::env::args().any(|a| a == "--dashboard") {
         return dashboard::run();
     }
@@ -42,7 +48,9 @@ fn main() -> eframe::Result<()> {
     }
 
     // Local speech-to-text server, if a `whisper` folder is set up (see README → Voice).
-    if let Some(status) = stt::start_server_if_available() {
+    if !settings::get().voice_enabled {
+        // Voice off: don't start whisper-server.
+    } else if let Some(status) = stt::start_server_if_available() {
         eprintln!("{status}");
     }
 
@@ -60,6 +68,7 @@ fn main() -> eframe::Result<()> {
             if code != text {
                 let _ = llm.warm_up(&code);
             }
+            memory::warm_up(); // loads the small embedding model + opens memory.db
         });
     }
 
@@ -83,7 +92,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
             let (s, l) = (shared.clone(), llm.clone());
-            let demo = std::env::var("DRISHTI_DEMO").ok().and_then(|k| demo::phase(&k));
+            let demo = std::env::var("LIZI_DEMO").ok().and_then(|k| demo::phase(&k));
             // Hotkey thread: owns the Win32 message loop and runs the pipeline.
             if demo.is_none() {
                 std::thread::spawn(move || {

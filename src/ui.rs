@@ -6,33 +6,22 @@ use crate::config;
 use crate::platform;
 use crate::types::{Action, Phase, Proposal, Shared};
 use eframe::egui::{
-    self, pos2, vec2, Align, Color32, FontData, FontDefinitions, FontFamily, Id, Key, Layout,
+    self, pos2, vec2, Align, Color32, Id, Key, Layout,
     Rect, RichText, Rounding, Sense, Stroke, Ui, UiBuilder,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // ---------- look ----------
-// Dark glass theme.
-const TEXT: Color32 = Color32::from_rgb(245, 245, 247);
-const MUTED: Color32 = Color32::from_rgb(160, 160, 170);
-const GREEN: Color32 = Color32::from_rgb(52, 199, 89);
-const AMBER: Color32 = Color32::from_rgb(255, 179, 64);
-const RED: Color32 = Color32::from_rgb(255, 69, 58);
-const BLUE: Color32 = Color32::from_rgb(10, 132, 255);
+use crate::theme::pal;
 
-/// Glass opacity 0–255, from the Dashboard (env DRISHTI_GLASS_ALPHA overrides).
+/// Island glass: palette colour + opacity from the Dashboard (env LIZI_GLASS_ALPHA overrides).
 fn glass() -> Color32 {
-    let a = std::env::var("DRISHTI_GLASS_ALPHA")
+    let a = std::env::var("LIZI_GLASS_ALPHA")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or_else(|| crate::settings::get().glass_alpha);
-    Color32::from_rgba_unmultiplied(16, 16, 20, a)
-}
-
-/// Translucent white for text boxes / secondary buttons on the dark glass.
-fn frost(a: u8) -> Color32 {
-    Color32::from_white_alpha(a)
+    pal().glass(a)
 }
 
 const PILL_H: f32 = 40.0;
@@ -45,6 +34,8 @@ pub struct App {
     edit: String,
     content_h: f32,
     _tray: Option<crate::tray::Tray>,
+    /// Which theme the egui style was built for (re-applied when it changes).
+    styled_dark: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -52,34 +43,23 @@ enum Click {
     None,
     Cancel,
     PasteRun,
-    RunNewWindow,
     Paste,
     Copy,
     SaveTable,
-    CopyTable,
+    RunPlan,
 }
 
 /// Segoe UI / Consolas from Windows, if present, for a cleaner native look.
 fn setup_style(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-    for (name, path, family) in [
-        ("segoe", "C:\\Windows\\Fonts\\segoeui.ttf", FontFamily::Proportional),
-        ("consolas", "C:\\Windows\\Fonts\\consola.ttf", FontFamily::Monospace),
-    ] {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(name.into(), FontData::from_owned(bytes));
-            fonts.families.entry(family).or_default().insert(0, name.into());
-        }
-    }
-    ctx.set_fonts(fonts);
+    crate::fonts::install(ctx);
 
-    let mut v = egui::Visuals::dark();
-    v.override_text_color = Some(TEXT);
+    let mut v = if pal().dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    v.override_text_color = Some(pal().text);
     v.panel_fill = Color32::TRANSPARENT;
     v.window_fill = Color32::TRANSPARENT;
-    v.extreme_bg_color = frost(14); // text boxes
-    v.selection.bg_fill = BLUE.linear_multiply(0.6);
-    v.selection.stroke = Stroke::new(1.0_f32, BLUE);
+    v.extreme_bg_color = pal().frost(14); // text boxes
+    v.selection.bg_fill = pal().blue.linear_multiply(0.6);
+    v.selection.stroke = Stroke::new(1.0_f32, pal().blue);
     for w in [
         &mut v.widgets.inactive,
         &mut v.widgets.hovered,
@@ -88,11 +68,11 @@ fn setup_style(ctx: &egui::Context) {
         &mut v.widgets.open,
     ] {
         w.rounding = Rounding::same(10.0);
-        w.bg_stroke = Stroke::new(1.0_f32, frost(18));
+        w.bg_stroke = Stroke::new(1.0_f32, pal().frost(18));
     }
-    v.widgets.inactive.weak_bg_fill = frost(22);
-    v.widgets.hovered.weak_bg_fill = frost(40);
-    v.widgets.active.weak_bg_fill = frost(60);
+    v.widgets.inactive.weak_bg_fill = pal().frost(22);
+    v.widgets.hovered.weak_bg_fill = pal().frost(40);
+    v.widgets.active.weak_bg_fill = pal().frost(60);
     ctx.set_visuals(v);
 
     ctx.style_mut(|s| {
@@ -129,7 +109,7 @@ fn paint_glass(ui: &Ui, rect: Rect, radius: f32) {
         let inset = if dy < radius { radius - (radius * radius - (radius - dy).powi(2)).max(0.0).sqrt() } else { 0.0 };
         let y = rect.min.y + dy;
         let a = (20.0 * (1.0 - f).powi(2)) as u8;
-        let c = frost(a);
+        let c = Color32::from_white_alpha(if pal().dark { a } else { a.saturating_mul(2) });
         mesh.colored_vertex(pos2(rect.min.x + inset, y), c);
         mesh.colored_vertex(pos2(rect.max.x - inset, y), c);
         if i > 0 {
@@ -139,11 +119,11 @@ fn paint_glass(ui: &Ui, rect: Rect, radius: f32) {
         }
     }
     p.add(egui::Shape::mesh(mesh));
-    p.rect_stroke(rect, radius, Stroke::new(1.0_f32, frost(34)));
+    p.rect_stroke(rect, radius, Stroke::new(1.0_f32, if pal().dark { Color32::from_white_alpha(34) } else { Color32::from_rgba_unmultiplied(214, 150, 120, 150) }));
     // Bright top edge, like light hitting glass.
     p.line_segment(
         [pos2(rect.min.x + radius, rect.min.y + 0.5), pos2(rect.max.x - radius, rect.min.y + 0.5)],
-        Stroke::new(1.0_f32, frost(70)),
+        Stroke::new(1.0_f32, Color32::from_white_alpha(if pal().dark { 70 } else { 220 })),
     );
 }
 
@@ -172,8 +152,12 @@ fn paint_demo_wallpaper(ctx: &egui::Context) {
     }
 }
 
+static AVATAR: std::sync::OnceLock<egui::TextureHandle> = std::sync::OnceLock::new();
+
+/// Lizi's face (24 px) with a small status dot (green = ready, teal = working,
+/// pink = listening / error). `pulse` makes the dot breathe.
 fn dot(ui: &mut Ui, color: Color32, pulse: bool) {
-    let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
     let mut c = color;
     if pulse {
         let t = ui.input(|i| i.time) as f32;
@@ -181,7 +165,16 @@ fn dot(ui: &mut Ui, color: Color32, pulse: bool) {
         c = color.linear_multiply(a);
         ui.ctx().request_repaint();
     }
-    ui.painter().circle_filled(r.center(), 4.5, c);
+    let p = ui.painter();
+    if let Some(tex) = AVATAR.get() {
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        p.image(tex.id(), r.shrink(1.0), uv, Color32::WHITE);
+        let d = pos2(r.right() - 3.5, r.bottom() - 3.5);
+        p.circle_filled(d, 5.0, glass().to_opaque());
+        p.circle_filled(d, 3.6, c);
+    } else {
+        p.circle_filled(r.center(), 4.5, c);
+    }
 }
 
 /// Five animated bars driven by the live mic level (like the iPhone island).
@@ -195,15 +188,15 @@ fn voice_bars(ui: &mut Ui, level: f32) {
         let h = (rect.height() * amp * k).max(3.0);
         let x = rect.min.x + 4.0 + i as f32 * 9.0;
         let r = Rect::from_center_size(pos2(x, rect.center().y), vec2(4.0, h));
-        ui.painter().rect_filled(r, 2.0, RED.linear_multiply(0.9));
+        ui.painter().rect_filled(r, 2.0, pal().red.linear_multiply(0.9));
     }
 }
 
 fn pill_button(ui: &mut Ui, text: &str, primary: bool, enabled: bool) -> bool {
     let (fill, fg) = if primary {
-        (Color32::from_rgb(245, 245, 247), Color32::from_rgb(10, 10, 12))
+        (pal().primary, pal().on_primary)
     } else {
-        (frost(26), TEXT)
+        (pal().frost(26), pal().text)
     };
     let b = egui::Button::new(RichText::new(text).color(fg))
         .fill(fill)
@@ -213,12 +206,13 @@ fn pill_button(ui: &mut Ui, text: &str, primary: bool, enabled: bool) -> bool {
     ui.add_enabled(enabled, b).clicked()
 }
 
-fn chip(ui: &mut Ui, text: &str, fill: Color32, fg: Color32) {
+fn chip(ui: &mut Ui, text: &str, fill: Color32, fg: Color32) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(12.0), fg);
     let size = galley.size() + vec2(18.0, 6.0);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect_filled(rect, rect.height() / 2.0, fill);
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, fg);
+    resp
 }
 
 /// Small painted status line (avoids missing glyphs in some fonts).
@@ -230,12 +224,12 @@ fn status_line(ui: &mut Ui, color: Color32, text: &str) {
     });
 }
 
-const INK: Color32 = Color32::from_rgb(12, 12, 14);
 
 impl App {
     pub fn new(shared: Arc<Shared>, ctx: &egui::Context, tray: Option<crate::tray::Tray>) -> Self {
         setup_style(ctx);
-        Self { shared, seen_gen: u64::MAX, edit: String::new(), content_h: PILL_H, _tray: tray }
+        let _ = AVATAR.set(crate::icons::face_texture(ctx));
+        Self { shared, seen_gen: u64::MAX, edit: String::new(), content_h: PILL_H, _tray: tray, styled_dark: pal().dark }
     }
 
     fn close(&self) {
@@ -249,13 +243,59 @@ impl App {
         let shared = self.shared.clone();
         let ctx = ctx.clone();
         self.close();
+        // Remember what you approved: it teaches Lizi your style and fixes.
+        match (&p.action, click) {
+            (Action::Reply { .. }, Click::Paste | Click::Copy) => crate::memory::remember(
+                crate::memory::kind::REPLY,
+                &p.process,
+                &p.title,
+                &format!("They said: {} | I replied: {}", p.context, edit),
+                false,
+            ),
+            (Action::Plan { steps }, Click::RunPlan) => crate::memory::remember(
+                crate::memory::kind::TASK,
+                &p.process,
+                &p.title,
+                &format!(
+                    "Asked: {} | Did: {}",
+                    p.heard.clone().unwrap_or_default(),
+                    steps.iter().map(|s| s.label()).collect::<Vec<_>>().join("; ")
+                ),
+                false,
+            ),
+            (Action::Command { .. }, Click::PasteRun) => crate::memory::remember(
+                crate::memory::kind::FIX,
+                &p.process,
+                &p.title,
+                &format!("Error: {} | Fixed with: {}", p.context, edit),
+                false,
+            ),
+            _ => {}
+        }
         std::thread::spawn(move || {
             let res = match (&p.action, click) {
                 (Action::Command { .. }, Click::PasteRun) => actions::paste_into(p.target_hwnd, &edit, true),
-                (Action::Command { shell, .. }, Click::RunNewWindow) => actions::run_in_new_console(&edit, shell),
                 (Action::Reply { .. }, Click::Paste) => actions::paste_into(p.target_hwnd, &edit, false),
                 (Action::Table { rows }, Click::SaveTable) => actions::save_table(rows).map(|_| ()),
-                (Action::Table { rows }, Click::CopyTable) => actions::copy(&actions::table_tsv(rows)),
+                (Action::Plan { steps }, Click::RunPlan) => {
+                    // Notices appear without stealing focus from the app being typed into.
+                    let notify_later: Arc<dyn Fn(String) + Send + Sync> = {
+                        let (shared, ctx) = (shared.clone(), ctx.clone());
+                        Arc::new(move |m: String| {
+                            shared.set(Phase::Notice(m, Instant::now() + Duration::from_secs(6)));
+                            platform::show_popup_quiet();
+                            ctx.request_repaint();
+                        })
+                    };
+                    let nl = notify_later.clone();
+                    let notify = move |m: String| {
+                        // "Done" is shorter-lived than timer alerts.
+                        nl(m);
+                    };
+                    std::thread::sleep(Duration::from_millis(150)); // let the island hide
+                    let ex = crate::agent::Exec { target_hwnd: p.target_hwnd, notify: &notify, notify_later };
+                    crate::agent::execute(steps, &ex).map(|_| ())
+                }
                 (_, Click::Copy) => actions::copy(&edit),
                 _ => Ok(()),
             };
@@ -280,40 +320,50 @@ impl App {
         });
     }
 
+    /// The response card: title + time, one line of context, the content, two buttons.
+    /// Tab = approve, Esc = cancel. (Detailed timings live in Dashboard → History.)
     fn proposal(&mut self, ui: &mut Ui, p: &Proposal) -> Click {
+        // Take Tab before any text box sees it, so Tab always means "approve".
+        let tab = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab));
         let mut click = Click::None;
         let secs = p.timings.total_ms / 1000.0;
-        let tcol = if secs < 1.5 { GREEN } else { AMBER };
+        let tcol = if secs < 1.5 { pal().green } else { pal().amber };
 
         ui.horizontal(|ui| {
-            dot(ui, GREEN, false);
+            dot(ui, pal().green, false);
             ui.label(RichText::new(p.task.label()).strong().size(15.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                chip(ui, &format!("{secs:.2} s"), tcol, INK);
+                // Hover the time for the breakdown (kept off the card to keep it clean).
+                let mem = match p.memories_used {
+                    0 => String::new(),
+                    n => format!("\n{n} memor{} used", if n == 1 { "y" } else { "ies" }),
+                };
+                chip(ui, &format!("{secs:.2} s"), tcol, pal().ink)
+                    .on_hover_text(format!("{}\nmodel: {}{mem}", p.timings.line(), p.timings.model));
             });
         });
-        if let Some(h) = &p.heard {
-            egui::Frame::none()
-                .fill(BLUE.linear_multiply(0.22))
-                .rounding(Rounding::same(12.0))
-                .inner_margin(vec2(10.0, 5.0))
-                .show(ui, |ui| ui.label(RichText::new(format!("“{h}”")).italics().color(TEXT)));
-        }
-        if !p.summary.is_empty() {
-            ui.label(RichText::new(&p.summary).color(MUTED));
+        // One line of context: what you said (voice) or what it understood.
+        let context = p.heard.as_ref().map(|h| format!("“{h}”")).unwrap_or_else(|| p.summary.clone());
+        if !context.is_empty() {
+            ui.label(RichText::new(context).color(pal().muted));
         }
 
-        let ctrl_enter = ui.input(|i| i.modifiers.ctrl && i.key_pressed(Key::Enter));
         let box_frame = egui::Frame::none()
-            .fill(Color32::from_black_alpha(70))
+            .fill(if pal().dark { Color32::from_black_alpha(70) } else { pal().frost(40) })
             .rounding(Rounding::same(12.0))
             .inner_margin(vec2(10.0, 8.0));
 
-        match &p.action {
+        let (primary, approve, enabled) = match &p.action {
             Action::Command { shell, .. } => {
+                // Prompt hints which shell the command is for.
+                let prompt = match shell.as_str() {
+                    "cmd" => ">",
+                    "bash" => "$",
+                    _ => "PS›",
+                };
                 box_frame.show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("›").monospace().color(GREEN));
+                        ui.label(RichText::new(prompt).monospace().color(pal().green));
                         ui.add(
                             egui::TextEdit::singleline(&mut self.edit)
                                 .font(egui::TextStyle::Monospace)
@@ -324,23 +374,21 @@ impl App {
                 });
                 let reason = p.blocked.clone().or_else(|| crate::safety::check(&self.edit));
                 if let Some(r) = &reason {
-                    status_line(ui, RED, r);
+                    status_line(ui, pal().red, r);
                 }
-                let ok = reason.is_none();
-                ui.horizontal(|ui| {
-                    if pill_button(ui, "Run   Ctrl+Enter", true, ok) || (ctrl_enter && ok) {
-                        click = Click::PasteRun;
-                    }
-                    if pill_button(ui, &format!("New {shell} window"), false, ok) {
-                        click = Click::RunNewWindow;
-                    }
-                    if pill_button(ui, "Copy", false, true) {
-                        click = Click::Copy;
-                    }
-                    if pill_button(ui, "Cancel", false, true) {
-                        click = Click::Cancel;
+                ("Run", Click::PasteRun, reason.is_none())
+            }
+            Action::Plan { steps } => {
+                box_frame.show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for (i, st) in steps.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("{}", i + 1)).color(pal().blue).strong());
+                            ui.label(st.label());
+                        });
                     }
                 });
+                ("Run", Click::RunPlan, true)
             }
             Action::Table { rows } => {
                 box_frame.show(ui, |ui| {
@@ -349,62 +397,40 @@ impl App {
                             for (i, row) in rows.iter().take(20).enumerate() {
                                 for cell in row {
                                     let t = RichText::new(cell).size(12.5);
-                                    ui.label(if i == 0 { t.strong() } else { t.color(MUTED) });
+                                    ui.label(if i == 0 { t.strong() } else { t.color(pal().muted) });
                                 }
                                 ui.end_row();
                             }
                         });
                     });
                 });
-                if rows.len() > 20 {
-                    ui.label(RichText::new(format!("+{} more rows", rows.len() - 20)).small().color(MUTED));
-                }
-                ui.horizontal(|ui| {
-                    if pill_button(ui, "Open in Excel   Ctrl+Enter", true, true) || ctrl_enter {
-                        click = Click::SaveTable;
-                    }
-                    if pill_button(ui, "Copy", false, true) {
-                        click = Click::CopyTable;
-                    }
-                    if pill_button(ui, "Cancel", false, true) {
-                        click = Click::Cancel;
-                    }
-                });
+                ("Open in Excel", Click::SaveTable, true)
             }
             Action::Reply { .. } | Action::Copy { .. } => {
-                let is_reply = matches!(p.action, Action::Reply { .. });
                 box_frame.show(ui, |ui| {
                     ui.add(
                         egui::TextEdit::multiline(&mut self.edit)
                             .frame(false)
-                            .desired_rows(3)
+                            .desired_rows(2)
                             .desired_width(f32::INFINITY),
                     );
                 });
-                ui.horizontal(|ui| {
-                    if is_reply {
-                        if pill_button(ui, "Paste reply   Ctrl+Enter", true, true) || ctrl_enter {
-                            click = Click::Paste;
-                        }
-                        if pill_button(ui, "Copy", false, true) {
-                            click = Click::Copy;
-                        }
-                    } else if pill_button(ui, "Copy   Ctrl+Enter", true, true) || ctrl_enter {
-                        click = Click::Copy;
-                    }
-                    if pill_button(ui, "Cancel", false, true) {
-                        click = Click::Cancel;
-                    }
-                });
-                if is_reply {
-                    ui.label(RichText::new("Pasted into the chat box, never sent.").small().color(MUTED));
+                if matches!(p.action, Action::Reply { .. }) {
+                    ("Paste reply", Click::Paste, true)
+                } else {
+                    ("Copy", Click::Copy, true)
                 }
             }
-        }
+        };
 
-        ui.add_space(2.0);
-        ui.label(RichText::new(p.timings.line()).font(egui::FontId::monospace(11.0)).color(MUTED));
-        status_line(ui, GREEN, &format!("on-device · {} · no network", p.timings.model));
+        ui.horizontal(|ui| {
+            if pill_button(ui, &format!("{primary}   Tab"), true, enabled) || (tab && enabled) {
+                click = approve;
+            }
+            if pill_button(ui, "Cancel", false, true) {
+                click = Click::Cancel;
+            }
+        });
         click
     }
 }
@@ -415,6 +441,10 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if pal().dark != self.styled_dark {
+            self.styled_dark = pal().dark;
+            setup_style(ctx);
+        }
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close();
@@ -430,13 +460,13 @@ impl eframe::App for App {
                 self.edit = match &p.action {
                     Action::Command { cmd, .. } => cmd.clone(),
                     Action::Reply { text } | Action::Copy { text } => text.clone(),
-                    Action::Table { .. } => String::new(),
+                    Action::Table { .. } | Action::Plan { .. } => String::new(),
                 };
             }
         }
 
         // Banner auto-hides.
-        if let Phase::Banner(until) = phase {
+        if let Phase::Banner(until) | Phase::Notice(_, until) = phase {
             let now = Instant::now();
             if now >= until {
                 self.close();
@@ -451,6 +481,7 @@ impl eframe::App for App {
             Phase::Banner(_) => (500.0, 20.0),
             Phase::Working { .. } => (300.0, 20.0),
             Phase::Listening(_) => (340.0, 20.0),
+            Phase::Notice(..) => (360.0, 20.0),
             Phase::Error(_) => (480.0, 22.0),
             Phase::Ready(_) => (screen.width() - 40.0, 26.0),
         };
@@ -473,7 +504,7 @@ impl eframe::App for App {
             return;
         }
 
-        if std::env::var("DRISHTI_DEMO_BG").is_ok() {
+        if std::env::var("LIZI_DEMO_BG").is_ok() {
             paint_demo_wallpaper(ctx);
         }
 
@@ -492,15 +523,15 @@ impl eframe::App for App {
             let resp = ui.allocate_new_ui(UiBuilder::new().max_rect(inner_rect), |ui| {
                 ui.set_width(content_w);
                 match &phase {
-                    Phase::Idle => Self::pill_row(ui, MUTED, false, "Drishti", None),
+                    Phase::Idle => Self::pill_row(ui, pal().muted, false, "Lizi", None),
                     Phase::Banner(_) => {
                         let w = ui.available_width();
                         ui.allocate_ui_with_layout(vec2(w, PILL_H), Layout::left_to_right(Align::Center), |ui| {
-                            dot(ui, GREEN, false);
-                            ui.label(RichText::new("Drishti is ready").strong());
+                            dot(ui, pal().green, false);
+                            ui.label(RichText::new("Lizi is ready").strong());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                chip(ui, &format!("Voice  {}", config::voice_hotkey()), frost(30), TEXT);
-                                chip(ui, &config::act_hotkey(), frost(30), TEXT);
+                                chip(ui, &format!("Voice  {}", config::voice_hotkey()), pal().frost(30), pal().text);
+                                chip(ui, &config::act_hotkey(), pal().frost(30), pal().text);
                             });
                         });
                     }
@@ -508,25 +539,26 @@ impl eframe::App for App {
                         let t = format!("{:.2} s", since.elapsed().as_secs_f64());
                         Self::pill_row(
                             ui,
-                            BLUE,
+                            pal().blue,
                             true,
                             label,
-                            Some((&t, frost(22), MUTED)),
+                            Some((&t, pal().frost(22), pal().muted)),
                         );
                         ui.ctx().request_repaint_after(Duration::from_millis(30));
                     }
+                    Phase::Notice(text, _) => Self::pill_row(ui, pal().green, false, text, None),
                     Phase::Listening(since) => {
                         let level = self.shared.level();
                         let w = ui.available_width();
                         ui.allocate_ui_with_layout(vec2(w, PILL_H), Layout::left_to_right(Align::Center), |ui| {
-                            dot(ui, RED, true);
+                            dot(ui, pal().red, true);
                             ui.label(RichText::new("Listening…").strong());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 chip(
                                     ui,
                                     &format!("{:.1} s", since.elapsed().as_secs_f32()),
-                                    frost(22),
-                                    MUTED,
+                                    pal().frost(22),
+                                    pal().muted,
                                 );
                                 voice_bars(ui, level);
                             });
@@ -535,10 +567,10 @@ impl eframe::App for App {
                     }
                     Phase::Error(msg) => {
                         ui.horizontal(|ui| {
-                            dot(ui, RED, false);
+                            dot(ui, pal().red, false);
                             ui.label(RichText::new("Something went wrong").strong());
                         });
-                        ui.label(RichText::new(msg).color(MUTED));
+                        ui.label(RichText::new(msg).color(pal().muted));
                         if pill_button(ui, "Close   Esc", false, true) {
                             close_err = true;
                         }

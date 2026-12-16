@@ -53,6 +53,8 @@ pub enum Task {
     Reply,
     Generic,
     Vision,
+    /// A spoken request turned into a plan of tool steps.
+    Agent,
 }
 
 impl Task {
@@ -63,6 +65,7 @@ impl Task {
             Task::Reply => "Reply draft",
             Task::Generic => "Suggestion",
             Task::Vision => "Suggestion (vision)",
+            Task::Agent => "Task",
         }
     }
 }
@@ -74,12 +77,16 @@ pub enum Action {
     Table { rows: Vec<Vec<String>> },
     Reply { text: String },
     Copy { text: String },
+    /// Steps for the task agent; one Approve runs them all.
+    Plan { steps: Vec<crate::agent::Step> },
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Timings {
     /// Speech-to-text (voice mode only).
     pub stt_ms: f64,
+    /// Memory recall.
+    pub memory_ms: f64,
     pub capture_ms: f64,
     pub ocr_ms: f64,
     pub route_ms: f64,
@@ -92,10 +99,10 @@ impl Timings {
     pub fn line(&self) -> String {
         let stt = if self.stt_ms > 0.0 { format!("stt {:.0} ms · ", self.stt_ms) } else { String::new() };
         format!(
-            "{stt}capture {:.0} ms · ocr {:.0} ms · route {:.0} ms · model {:.0} ms · total {:.2} s",
+            "{stt}capture {:.0} ms · ocr {:.0} ms · memory {:.0} ms · model {:.0} ms · total {:.2} s",
             self.capture_ms,
             self.ocr_ms,
-            self.route_ms,
+            self.memory_ms,
             self.model_ms,
             self.total_ms / 1000.0
         )
@@ -114,6 +121,12 @@ pub struct Proposal {
     pub blocked: Option<String>,
     /// What the user said, in voice mode.
     pub heard: Option<String>,
+    /// How many memories were used for this answer.
+    pub memories_used: usize,
+    /// Window title (memory key).
+    pub title: String,
+    /// What the action responds to (latest chat message / error), saved on Approve.
+    pub context: String,
 }
 
 #[derive(Clone, Debug)]
@@ -127,6 +140,8 @@ pub enum Phase {
     Working { since: Instant, label: &'static str },
     Ready(Box<Proposal>),
     Error(String),
+    /// Short message (task done, timer) that hides itself.
+    Notice(String, Instant),
 }
 
 /// State shared between the hotkey/worker thread and the UI thread.

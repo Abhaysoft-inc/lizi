@@ -23,6 +23,13 @@ fn key_code(k: &str) -> Option<(u32, String)> {
         "end" => Some((0x23, "End")),
         "pageup" => Some((0x21, "PageUp")),
         "pagedown" => Some((0x22, "PageDown")),
+        "esc" | "escape" => Some((0x1B, "Esc")),
+        "backspace" => Some((0x08, "Backspace")),
+        "delete" | "del" => Some((0x2E, "Delete")),
+        "up" => Some((0x26, "Up")),
+        "down" => Some((0x28, "Down")),
+        "left" => Some((0x25, "Left")),
+        "right" => Some((0x27, "Right")),
         _ => None,
     };
     if let Some((c, n)) = named {
@@ -44,6 +51,16 @@ fn key_code(k: &str) -> Option<(u32, String)> {
 /// Parses a shortcut. Needs at least one modifier and exactly one key.
 pub fn parse(s: &str) -> Option<(u32, u32)> {
     normalize_parts(s).map(|(m, k, _)| (m, k))
+}
+
+/// Keys for the agent's press_keys tool: like `parse`, but a modifier is optional
+/// ("enter", "tab", "ctrl+s").
+pub fn parse_keys(s: &str) -> Option<(u32, u32)> {
+    let s = s.trim();
+    if !s.contains('+') {
+        return key_code(s).map(|(vk, _)| (0, vk));
+    }
+    parse(s)
 }
 
 /// Canonical spelling, e.g. "shift+ctrl+space" → "Ctrl+Shift+Space".
@@ -100,5 +117,7 @@ mod tests {
         assert_eq!(parse("Space"), None); // no modifier
         assert_eq!(parse("Ctrl+A+B"), None); // two keys
         assert_eq!(parse("Ctrl+Banana"), None);
+        assert_eq!(parse_keys("enter"), Some((0, 0x0D)));
+        assert_eq!(parse_keys("ctrl+s"), Some((MOD_CONTROL, 'S' as u32)));
     }
 }

@@ -1,4 +1,4 @@
-//! User settings, saved as JSON in %APPDATA%\Drishti\settings.json.
+//! User settings, saved as JSON in %APPDATA%\Lizi\settings.json.
 //! The Dashboard writes the file; the running app watches it and applies changes live.
 
 use anyhow::Result;
@@ -27,6 +27,18 @@ pub struct Settings {
     pub chat_sidebar: f32,
     /// Below this many OCR words, use the vision model.
     pub min_ocr_words: usize,
+    /// Local memory of what Lizi saw and what you approved.
+    pub memory_enabled: bool,
+    /// Ollama embedding model for memory search (empty = keyword search only).
+    pub embed_model: String,
+    /// Voice shortcut + local speech-to-text.
+    pub voice_enabled: bool,
+    /// Voice commands that perform tasks (open, files, volume, timers…).
+    pub tasks_enabled: bool,
+    /// Replies first explain what the other person said ("They: …"). More accurate, ~0.2 s slower.
+    pub explain_replies: bool,
+    /// "dark" (cozy cocoa) or "light" (peach), both from Lizi's icon.
+    pub theme: String,
 }
 
 impl Default for Settings {
@@ -43,6 +55,12 @@ impl Default for Settings {
             glass_alpha: 200,
             chat_sidebar: 0.28,
             min_ocr_words: 20,
+            memory_enabled: true,
+            embed_model: "nomic-embed-text".into(),
+            voice_enabled: true,
+            tasks_enabled: true,
+            explain_replies: true,
+            theme: "dark".into(),
         }
     }
 }
@@ -51,7 +69,29 @@ pub fn path() -> PathBuf {
     let base = std::env::var("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir());
-    base.join("Drishti").join("settings.json")
+    base.join("Lizi").join("settings.json")
+}
+
+/// One-time move from the old app name: copies %APPDATA%\Drishti (settings + memory)
+/// to %APPDATA%\Lizi if Lizi has no data yet. The old folder is left untouched.
+pub fn migrate_old_data() {
+    let new_dir = match path().parent() {
+        Some(d) => d.to_path_buf(),
+        None => return,
+    };
+    let old_dir = new_dir.with_file_name("Drishti");
+    if new_dir.exists() || !old_dir.is_dir() {
+        return;
+    }
+    if std::fs::create_dir_all(&new_dir).is_err() {
+        return;
+    }
+    for f in ["settings.json", "memory.db", "memory.db-wal", "memory.db-shm"] {
+        let from = old_dir.join(f);
+        if from.exists() {
+            let _ = std::fs::copy(&from, new_dir.join(f));
+        }
+    }
 }
 
 fn load_from_disk() -> Settings {

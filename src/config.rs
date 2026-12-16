@@ -1,8 +1,8 @@
 //! All tunables in one place. Models can be overridden with env vars so you can
-//! benchmark without recompiling, e.g. `set DRISHTI_TEXT_MODEL=qwen3:1.7b`.
+//! benchmark without recompiling, e.g. `set LIZI_TEXT_MODEL=qwen3:1.7b`.
 
-pub const WINDOW_TITLE: &str = "Drishti Helper";
-pub const DASHBOARD_TITLE: &str = "Drishti Dashboard";
+pub const WINDOW_TITLE: &str = "Lizi Helper";
+pub const DASHBOARD_TITLE: &str = "Lizi Dashboard";
 use crate::settings;
 
 /// Current shortcut labels (from settings).
@@ -42,18 +42,18 @@ fn env_or(key: &str, setting: String) -> String {
 /// Main text model: terminal fixes, replies, suggestions.
 /// Measured on RTX 3050 6 GB: qwen3:1.7b ≈ 1.0 s end to end vs ≈ 1.7 s for qwen3-vl:4b.
 pub fn text_model() -> String {
-    env_or("DRISHTI_TEXT_MODEL", settings::get().text_model)
+    env_or("LIZI_TEXT_MODEL", settings::get().text_model)
 }
 
 /// Terminal fixes. Empty setting = same as the text model (one model in VRAM).
 pub fn code_model() -> String {
-    let c = env_or("DRISHTI_CODE_MODEL", settings::get().code_model);
+    let c = env_or("LIZI_CODE_MODEL", settings::get().code_model);
     if c.trim().is_empty() { text_model() } else { c }
 }
 
 /// Fallback when there is little readable text on screen.
 pub fn vision_model() -> String {
-    env_or("DRISHTI_VISION_MODEL", settings::get().vision_model)
+    env_or("LIZI_VISION_MODEL", settings::get().vision_model)
 }
 
 // ---------- speech-to-text (whisper.cpp server, local) ----------
@@ -76,13 +76,13 @@ pub const VOICE_LEVEL_THRESHOLD: f32 = 0.02;
 
 /// "auto" handles English, Hindi and Hinglish. Set "en" for a bit more speed.
 pub fn whisper_language() -> String {
-    env_or("DRISHTI_WHISPER_LANG", settings::get().whisper_lang)
+    env_or("LIZI_WHISPER_LANG", settings::get().whisper_lang)
 }
 
-/// Folder holding whisper-server.exe and a ggml-*.bin model. If found, Drishti
+/// Folder holding whisper-server.exe and a ggml-*.bin model. If found, Lizi
 /// starts the server itself (hidden) and stops it on Quit.
 pub fn whisper_dir() -> Option<std::path::PathBuf> {
-    if let Ok(d) = std::env::var("DRISHTI_WHISPER_DIR") {
+    if let Ok(d) = std::env::var("LIZI_WHISPER_DIR") {
         return Some(d.into());
     }
     let mut candidates = vec![std::path::PathBuf::from("whisper")];
