@@ -55,7 +55,7 @@ Built in Rust for the Kaya hackathon (PS4: *A private AI helper that sees your s
 |---|---|
 | ![Dashboard overview](docs/dashboard.png) | ![Memory page](docs/memory.png) |
 
-**Themes:** the look matches the Lizi website: a black island, white ink and buttons, a night-sky card. Night is the default and Day is one click away in Dashboard → Appearance.
+**Look:** components follow [Rust/UI](https://rust-ui.com) (shadcn-style buttons, cards, switches, tabs, badges and key caps), redrawn natively in egui so the island stays fast. **Themes:** the look matches the Lizi website: a black island, white ink and buttons, a night-sky card. Night is the default and Day is one click away in Dashboard → Appearance.
 
 ![Night and Day](docs/themes.png)
 
@@ -161,6 +161,7 @@ src/
   actions.rs     paste / run / save xlsx / copy (on approve only)
   ui.rs          the island (egui)
   dashboard.rs   Dashboard window (lizi.exe --dashboard)
+  kit.rs         Rust/UI-style components for egui: Button, Card, Switch, Tabs, Badge, Kbd
   theme.rs       colours from the website (Night / Day)
   settings.rs    settings.json load/save and live reload
   platform/win.rs  Win32 + WinRT: hotkeys, capture, OCR, focus, key input

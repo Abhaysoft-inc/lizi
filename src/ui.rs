@@ -75,6 +75,11 @@ fn setup_style(ctx: &egui::Context) {
     v.widgets.inactive.weak_bg_fill = pal().frost(22);
     v.widgets.hovered.weak_bg_fill = pal().frost(40);
     v.widgets.active.weak_bg_fill = pal().frost(60);
+    // Rust/UI rounding, borders and selects, on the transparent island.
+    crate::kit::apply_visuals(&mut v);
+    v.panel_fill = Color32::TRANSPARENT;
+    v.window_fill = Color32::TRANSPARENT;
+    v.extreme_bg_color = Color32::TRANSPARENT;
     ctx.set_visuals(v);
 
     ctx.style_mut(|s| {
@@ -204,19 +209,6 @@ fn voice_bars(ui: &mut Ui, level: f32) {
     }
 }
 
-fn pill_button(ui: &mut Ui, text: &str, primary: bool, enabled: bool) -> bool {
-    let (fill, fg) = if primary {
-        (pal().primary, pal().on_primary)
-    } else {
-        (pal().frost(26), pal().text)
-    };
-    let b = egui::Button::new(RichText::new(text).color(fg))
-        .fill(fill)
-        .stroke(Stroke::NONE)
-        .rounding(Rounding::same(999.0))
-        .min_size(vec2(0.0, 30.0));
-    ui.add_enabled(enabled, b).clicked()
-}
 
 fn chip(ui: &mut Ui, text: &str, fill: Color32, fg: Color32) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(12.0), fg);
@@ -360,7 +352,8 @@ impl App {
                     0 => String::new(),
                     n => format!("\n{n} memor{} used", if n == 1 { "y" } else { "ies" }),
                 };
-                chip(ui, &format!("{secs:.2} s"), tcol, pal().ink)
+                let _ = tcol;
+                crate::kit::badge(ui, &format!("{secs:.2} s"), if secs < 1.5 { crate::kit::BadgeVariant::Success } else { crate::kit::BadgeVariant::Warning })
                     .on_hover_text(format!("{}\nmodel: {}{mem}", p.timings.line(), p.timings.model));
             });
         });
@@ -446,10 +439,10 @@ impl App {
         };
 
         ui.horizontal(|ui| {
-            if pill_button(ui, &format!("{primary}   Tab"), true, enabled) || (tab && enabled) {
+            if crate::kit::button_kbd(ui, primary, "Tab", crate::kit::Variant::Default, enabled) || (tab && enabled) {
                 click = approve;
             }
-            if pill_button(ui, "Cancel", false, true) {
+            if crate::kit::button_kbd(ui, "Cancel", "Esc", crate::kit::Variant::Outline, true) {
                 click = Click::Cancel;
             }
         });
@@ -592,8 +585,9 @@ impl eframe::App for App {
                             dot(ui, pal().green, false);
                             ui.label(RichText::new("Lizi is ready").strong());
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                chip(ui, &format!("Voice  {}", config::voice_hotkey()), pal().frost(30), pal().text);
-                                chip(ui, &config::act_hotkey(), pal().frost(30), pal().text);
+                                crate::kit::kbd(ui, &config::voice_hotkey());
+                                ui.label(RichText::new("voice").color(pal().muted).size(12.0));
+                                crate::kit::kbd(ui, &config::act_hotkey());
                             });
                         });
                     }
@@ -633,7 +627,7 @@ impl eframe::App for App {
                             ui.label(RichText::new("Something went wrong").strong());
                         });
                         ui.label(RichText::new(msg).color(pal().muted));
-                        if pill_button(ui, "Close   Esc", false, true) {
+                        if crate::kit::button_kbd(ui, "Close", "Esc", crate::kit::Variant::Outline, true) {
                             close_err = true;
                         }
                     }

@@ -12,6 +12,7 @@ mod demo;
 mod fonts;
 mod hotkey;
 mod icons;
+mod kit;
 mod llm;
 mod memory;
 mod metrics;
@@ -52,7 +53,7 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
     // First run: show the setup wizard (its own window/process) and wait for it.
-    if !settings::get().onboarded {
+    if !settings::get().onboarded && std::env::var("LIZI_DEMO").is_err() {
         if let Ok(exe) = std::env::current_exe() {
             let _ = std::process::Command::new(exe).arg("--onboarding").status();
         }

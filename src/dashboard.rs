@@ -170,59 +170,39 @@ pub(crate) fn style(ctx: &egui::Context) {
     crate::fonts::install(ctx);
     let mut v = if pal().dark { egui::Visuals::dark() } else { egui::Visuals::light() };
     v.panel_fill = pal().bg;
-    v.window_fill = pal().bg;
     v.override_text_color = Some(pal().text);
-    v.extreme_bg_color = pal().field;
-    v.selection.bg_fill = pal().blue.linear_multiply(0.5);
-    for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
-        w.rounding = Rounding::same(10.0);
-    }
-    v.widgets.noninteractive.rounding = Rounding::same(10.0);
-    v.widgets.inactive.weak_bg_fill = pal().field;
-    v.widgets.hovered.weak_bg_fill = pal().frost(60);
+    crate::kit::apply_visuals(&mut v);
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
         s.spacing.item_spacing = vec2(10.0, 10.0);
-        s.spacing.button_padding = vec2(14.0, 7.0);
-        s.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(14.5));
+        s.spacing.button_padding = vec2(14.0, 8.0);
+        s.spacing.interact_size.y = 32.0;
+        s.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
         s.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
         s.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(24.0));
     });
 }
 
 pub(crate) fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Frame::none()
-        .fill(pal().card)
-        .rounding(Rounding::same(16.0))
-        .inner_margin(vec2(18.0, 16.0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        })
-        .inner
+    crate::kit::card(ui, add)
 }
 
 pub(crate) fn section(ui: &mut Ui, title: &str, sub: &str) {
-    ui.label(RichText::new(title).size(16.0).strong());
-    if !sub.is_empty() {
-        ui.label(RichText::new(sub).color(pal().muted).size(13.0));
-    }
-    ui.add_space(4.0);
+    crate::kit::card_header(ui, title, sub);
 }
 
 fn status_pill(ui: &mut Ui, label: &str, state: Option<bool>, detail: &str) {
-    let (c, t) = match state {
-        Some(true) => (pal().green, "Running"),
-        Some(false) => (pal().red, "Not running"),
-        None => (pal().muted, "Checking…"),
+    use crate::kit::BadgeVariant as B;
+    let (t, v) = match state {
+        Some(true) => ("Running", B::Success),
+        Some(false) => ("Not running", B::Destructive),
+        None => ("Checking…", B::Secondary),
     };
     card(ui, |ui| {
         ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-            ui.painter().circle_filled(r.center(), 5.0, c);
             ui.label(RichText::new(label).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(RichText::new(t).color(c));
+                crate::kit::badge(ui, t, v);
             });
         });
         ui.label(RichText::new(detail).color(pal().muted).size(12.5));
@@ -236,19 +216,9 @@ fn stat(ui: &mut Ui, value: String, label: &str, color: Color32) {
     });
 }
 
-/// iOS-style switch. Returns true when flipped.
+/// Rust/UI switch. Returns true when flipped.
 pub(crate) fn switch(ui: &mut Ui, on: &mut bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
-    if resp.clicked() {
-        *on = !*on;
-    }
-    let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.15);
-    let p = ui.painter();
-    let bg = if *on { pal().green } else { pal().frost(70) };
-    p.rect_filled(rect, 12.0, bg);
-    let x = egui::lerp((rect.left() + 12.0)..=(rect.right() - 12.0), t);
-    p.circle_filled(pos2(x, rect.center().y), 9.5, Color32::WHITE);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    crate::kit::switch(ui, on).clicked()
 }
 
 /// A labelled switch row. Returns true when flipped.
@@ -267,12 +237,12 @@ pub(crate) fn switch_row(ui: &mut Ui, on: &mut bool, title: &str, sub: &str) -> 
 }
 
 pub(crate) fn primary(ui: &mut Ui, text: &str) -> bool {
-    ui.add(
-        egui::Button::new(RichText::new(text).color(pal().on_primary).strong())
-            .fill(pal().primary)
-            .rounding(Rounding::same(999.0)),
-    )
-    .clicked()
+    crate::kit::button_ex(ui, text, crate::kit::Variant::Default, crate::kit::Size::Md, ui.is_enabled()).clicked()
+}
+
+/// Outline button (Rust/UI `ButtonVariant::Outline`).
+pub(crate) fn outline(ui: &mut Ui, text: &str) -> bool {
+    crate::kit::button(ui, text, crate::kit::Variant::Outline)
 }
 
 fn model_combo(ui: &mut Ui, id: &str, value: &mut String, models: &[String], allow_same: bool) {
@@ -423,7 +393,7 @@ impl Dashboard {
             ui.heading("Memory");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.confirm_clear {
-                    if ui.button(RichText::new("Yes, delete all").color(pal().red)).clicked() {
+                    if crate::kit::button(ui, "Yes, delete all", crate::kit::Variant::Destructive) {
                         match crate::memory::clear() {
                             Ok(()) => self.toast("Memory cleared", true),
                             Err(e) => self.toast(format!("Could not clear: {e}"), false),
@@ -431,13 +401,13 @@ impl Dashboard {
                         self.confirm_clear = false;
                         self.mem_loaded = None;
                     }
-                    if ui.button("Keep").clicked() {
+                    if outline(ui, "Keep") {
                         self.confirm_clear = false;
                     }
-                } else if ui.button("Clear all").clicked() {
+                } else if outline(ui, "Clear all") {
                     self.confirm_clear = true;
                 }
-                if ui.button("Open folder").clicked() {
+                if outline(ui, "Open folder") {
                     if let Some(d) = crate::memory::path().parent() {
                         let _ = platform::open_file(d);
                     }
@@ -458,11 +428,10 @@ impl Dashboard {
             if r.changed() {
                 self.mem_loaded = None;
             }
-            for (k, name) in [("", "All"), ("reply", "Replies"), ("chat", "Chats"), ("screen", "Screens"), ("fix", "Fixes"), ("task", "Tasks")] {
-                if ui.selectable_label(self.mem_kind == k, name).clicked() {
-                    self.mem_kind = k.to_string();
-                    self.mem_loaded = None;
-                }
+            let items = [("", "All"), ("reply", "Replies"), ("chat", "Chats"), ("screen", "Screens"), ("fix", "Fixes"), ("task", "Tasks")]
+                .map(|(k, n)| (k.to_string(), n));
+            if crate::kit::tabs(ui, &mut self.mem_kind, &items) {
+                self.mem_loaded = None;
             }
         });
 
@@ -519,7 +488,7 @@ impl Dashboard {
 
         self.features(ui);
         ui.horizontal(|ui| {
-            if ui.button("Run setup again").clicked() {
+            if outline(ui, "Run setup again") {
                 if let Ok(exe) = std::env::current_exe() {
                     let _ = std::process::Command::new(exe).arg("--onboarding").spawn();
                 }
@@ -623,7 +592,7 @@ impl Dashboard {
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if rec { "Cancel" } else { "Change" };
-                if ui.button(label).clicked() {
+                if outline(ui, label) {
                     self.recording = if rec { None } else { Some(which) };
                 }
                 let value = match which {
@@ -708,14 +677,12 @@ impl Dashboard {
         ui.label(RichText::new("Models run in your local AI engine. On a 6 GB GPU, keep them small.").color(pal().muted));
         card(ui, |ui| {
             section(ui, "AI engine", "Which app runs your models, and where (host:port).");
-            ui.horizontal(|ui| {
-                for (key, name, default_url) in config::ENGINES {
-                    if ui.selectable_label(self.edit.engine == *key, *name).clicked() && self.edit.engine != *key {
-                        self.edit.engine = key.to_string();
-                        self.edit.llm_url = default_url.to_string();
-                    }
+            let items: Vec<(String, &str)> = config::ENGINES.iter().map(|(k, n, _)| (k.to_string(), *n)).collect();
+            if crate::kit::tabs(ui, &mut self.edit.engine, &items) {
+                if let Some((_, _, url)) = config::ENGINES.iter().find(|e| e.0 == self.edit.engine) {
+                    self.edit.llm_url = url.to_string();
                 }
-            });
+            }
             ui.add(egui::TextEdit::singleline(&mut self.edit.llm_url).desired_width(340.0).font(egui::TextStyle::Monospace));
             if let Some(p) = config::url_problem(&self.edit.llm_url) {
                 ui.label(RichText::new(p.to_string()).color(pal().amber).size(12.5));
@@ -776,19 +743,15 @@ impl Dashboard {
         ui.heading("Appearance");
         card(ui, |ui| {
             section(ui, "Theme", "Night matches the Lizi website: a black island on a night-sky card.");
-            ui.horizontal(|ui| {
-                for (key, name) in [("dark", "Night"), ("light", "Day")] {
-                    if ui.selectable_label(self.edit.theme == key, name).clicked() && self.edit.theme != key {
-                        self.edit.theme = key.into();
-                        let mut s = self.saved.clone();
-                        s.theme = key.into();
-                        if settings::save(&s).is_ok() {
-                            self.saved.theme = key.into();
-                            self.toast("Theme applied", true);
-                        }
-                    }
+            let items = [("dark".to_string(), "Night"), ("light".to_string(), "Day")];
+            if crate::kit::tabs(ui, &mut self.edit.theme, &items) {
+                let mut s = self.saved.clone();
+                s.theme = self.edit.theme.clone();
+                if settings::save(&s).is_ok() {
+                    self.saved.theme = s.theme;
+                    self.toast("Theme applied", true);
                 }
-            });
+            }
         });
         card(ui, |ui| {
             section(ui, "Island glass", "Lower = more see-through (harder to read over busy wallpapers).");
@@ -817,7 +780,7 @@ impl Dashboard {
         ui.horizontal(|ui| {
             ui.heading("History");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Open metrics.csv").clicked() {
+                if outline(ui, "Open metrics.csv") {
                     let _ = platform::open_file(&metrics::path());
                 }
             });
@@ -864,7 +827,7 @@ impl Dashboard {
         card(ui, |ui| {
             section(ui, "Memory", "Stored only on this laptop. See, search and delete it on the Memory page.");
             ui.label(RichText::new("Never stored: password managers, banking / UPI apps, private windows. Long numbers (OTPs, phones, cards) are removed.").color(pal().muted).size(12.5));
-            if ui.button("Open Memory page").clicked() {
+            if outline(ui, "Open Memory page") {
                 self.tab = Tab::Memory;
             }
         });
@@ -881,10 +844,10 @@ impl Dashboard {
         card(ui, |ui| {
             section(ui, "Files", "");
             ui.horizontal(|ui| {
-                if ui.button("Open settings.json").clicked() {
+                if outline(ui, "Open settings.json") {
                     let _ = platform::open_file(&settings::path());
                 }
-                if ui.button("Open metrics.csv").clicked() {
+                if outline(ui, "Open metrics.csv") {
                     let _ = platform::open_file(&metrics::path());
                 }
             });
@@ -905,7 +868,7 @@ impl eframe::App for Dashboard {
         egui::SidePanel::left("nav")
             .exact_width(210.0)
             .resizable(false)
-            .frame(egui::Frame::none().fill(pal().side).inner_margin(vec2(14.0, 18.0)))
+            .frame(egui::Frame::none().fill(pal().side).stroke(egui::Stroke::new(1.0_f32, pal().border)).inner_margin(vec2(12.0, 18.0)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
@@ -924,12 +887,7 @@ impl eframe::App for Dashboard {
                     (Tab::History, "History"),
                     (Tab::Privacy, "Privacy"),
                 ] {
-                    let sel = self.tab == t;
-                    let b = egui::Button::new(RichText::new(name).size(15.0).color(if sel { pal().text } else { pal().muted }))
-                        .fill(if sel { pal().frost(22) } else { Color32::TRANSPARENT })
-                        .rounding(Rounding::same(10.0))
-                        .min_size(vec2(182.0, 36.0));
-                    if ui.add(b).clicked() {
+                    if crate::kit::nav_item(ui, name, self.tab == t) {
                         self.tab = t;
                         self.recording = None;
                     }
@@ -944,7 +902,7 @@ impl eframe::App for Dashboard {
         let settings_tab = matches!(self.tab, Tab::Shortcuts | Tab::Models | Tab::Voice | Tab::Appearance);
         if settings_tab || self.toast.is_some() {
             egui::TopBottomPanel::bottom("savebar")
-                .frame(egui::Frame::none().fill(pal().side).inner_margin(vec2(20.0, 10.0)))
+                .frame(egui::Frame::none().fill(pal().bg).stroke(egui::Stroke::new(1.0_f32, pal().border)).inner_margin(vec2(20.0, 10.0)))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         if let Some((m, ok, t)) = &self.toast {
@@ -959,14 +917,14 @@ impl eframe::App for Dashboard {
                                         self.save();
                                     }
                                 });
-                                if dirty && ui.button("Discard").clicked() {
+                                if dirty && crate::kit::button(ui, "Discard", crate::kit::Variant::Ghost) {
                                     self.edit = self.saved.clone();
                                 }
-                                if ui.button("Reset to defaults").clicked() {
+                                if outline(ui, "Reset to defaults") {
                                     self.edit = Settings::default();
                                 }
                                 if dirty {
-                                    ui.label(RichText::new("Unsaved changes").color(pal().amber));
+                                    crate::kit::badge(ui, "Unsaved changes", crate::kit::BadgeVariant::Warning);
                                 }
                             });
                         }

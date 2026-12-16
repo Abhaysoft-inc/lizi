@@ -235,7 +235,7 @@ impl Wizard {
                         ui.label(RichText::new(s).color(pal().red).size(12.5));
                     }
                     _ => {
-                        if ui.button(format!("Download {value}")).clicked() {
+                        if crate::kit::button_ex(ui, &format!("Download {value}"), crate::kit::Variant::Secondary, crate::kit::Size::Sm, true).clicked() {
                             self.pull(value, ctx);
                         }
                     }
@@ -298,7 +298,7 @@ impl Wizard {
                 if r.lost_focus() {
                     changed = true;
                 }
-                if ui.button("Test connection").clicked() {
+                if crate::dashboard::outline(ui, "Test connection") {
                     changed = true;
                 }
             });
@@ -315,10 +315,11 @@ impl Wizard {
                     });
                 }
                 Conn::Ok(m) => {
-                    ui.label(RichText::new(format!("Connected · {} model{} available", m.len(), if m.len() == 1 { "" } else { "s" })).color(pal().green));
+                    crate::kit::badge(ui, &format!("Connected · {} model{} available", m.len(), if m.len() == 1 { "" } else { "s" }), crate::kit::BadgeVariant::Success);
                 }
                 Conn::Failed(e) => {
-                    ui.label(RichText::new(format!("Couldn't connect: {e}")).color(pal().red).size(12.5));
+                    crate::kit::badge(ui, "Couldn't connect", crate::kit::BadgeVariant::Destructive);
+                    ui.label(RichText::new(e).color(pal().muted).size(12.5));
                     let hint = match self.s.engine.as_str() {
                         "ollama" => "Install Ollama from ollama.com and open it (it runs in the tray), then test again.",
                         "lmstudio" => "In LM Studio open Developer > Start server, and load a model.",
@@ -348,7 +349,7 @@ impl Wizard {
                 if !ollama {
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut self.custom_model).hint_text("model name").desired_width(260.0));
-                        if ui.button("Use as text model").clicked() && !self.custom_model.trim().is_empty() {
+                        if crate::dashboard::outline(ui, "Use as text model") && !self.custom_model.trim().is_empty() {
                             self.s.text_model = self.custom_model.trim().to_string();
                         }
                     });
@@ -392,7 +393,7 @@ impl Wizard {
                 section(ui, "Speech server address", "Run setup.bat once to download whisper.cpp; I start the server myself when it's local.");
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.s.whisper_url).desired_width(300.0).font(egui::TextStyle::Monospace));
-                    if ui.button("Check").clicked() {
+                    if crate::dashboard::outline(ui, "Check") {
                         self.test_whisper(ctx);
                     }
                 });
@@ -401,7 +402,7 @@ impl Wizard {
                 }
                 match *self.whisper_ok.lock().unwrap() {
                     Some(true) => {
-                        ui.label(RichText::new("Speech server is running").color(pal().green));
+                        crate::kit::badge(ui, "Speech server is running", crate::kit::BadgeVariant::Success);
                     }
                     Some(false) => {
                         let has_folder = config::whisper_dir().is_some();
@@ -433,7 +434,7 @@ impl Wizard {
                 ui.label(RichText::new(sub).color(pal().muted).size(12.5));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button(if rec { "Cancel" } else { "Change" }).clicked() {
+                if crate::dashboard::outline(ui, if rec { "Cancel" } else { "Change" }) {
                     self.rec = if rec { None } else { Some(which) };
                 }
                 let v = match which {
@@ -498,7 +499,13 @@ impl Wizard {
         });
         card(ui, |ui| {
             section(ui, "In the card", "");
-            ui.label(RichText::new("Tab = approve   ·   Esc or click outside = cancel").color(pal().muted));
+            ui.horizontal(|ui| {
+                crate::kit::kbd(ui, "Tab");
+                ui.label(RichText::new("approve").color(pal().muted));
+                ui.add_space(12.0);
+                crate::kit::kbd(ui, "Esc");
+                ui.label(RichText::new("or click outside to cancel").color(pal().muted));
+            });
         });
     }
 
@@ -514,13 +521,8 @@ impl Wizard {
         });
         card(ui, |ui| {
             section(ui, "Look", "");
-            ui.horizontal(|ui| {
-                for (k, n) in [("dark", "Night"), ("light", "Day")] {
-                    if ui.selectable_label(self.s.theme == k, n).clicked() {
-                        self.s.theme = k.into();
-                    }
-                }
-            });
+            let items = [("dark".to_string(), "Night"), ("light".to_string(), "Day")];
+            crate::kit::tabs(ui, &mut self.s.theme, &items);
         });
     }
 
@@ -558,7 +560,7 @@ impl eframe::App for Wizard {
         }
 
         egui::TopBottomPanel::bottom("nav")
-            .frame(egui::Frame::none().fill(pal().side).inner_margin(vec2(24.0, 12.0)))
+            .frame(egui::Frame::none().fill(pal().bg).stroke(egui::Stroke::new(1.0_f32, pal().border)).inner_margin(vec2(24.0, 12.0)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if let Some(e) = &self.error {
@@ -585,7 +587,7 @@ impl eframe::App for Wizard {
                                 }
                             }
                         });
-                        if self.step > 0 && ui.button("Back").clicked() {
+                        if self.step > 0 && crate::dashboard::outline(ui, "Back") {
                             self.step -= 1;
                             self.rec = None;
                         }
