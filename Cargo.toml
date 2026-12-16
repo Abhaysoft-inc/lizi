@@ -1,8 +1,9 @@
 [package]
-name = "drishti"
+name = "lizi"
 version = "0.1.0"
 edition = "2021"
-description = "Private on-device AI helper that sees your screen (Kaya PS4)"
+description = "Lizi: private on-device AI helper that sees your screen (Kaya PS4)"
+build = "build.rs"
 
 [dependencies]
 anyhow = "1"
@@ -11,9 +12,11 @@ serde_json = "1"
 regex = "1"
 base64 = "0.22"
 chrono = "0.4"
+# Local memory store (SQLite compiled in, with FTS5 full-text search).
+rusqlite = { version = "0.32", features = ["bundled"] }
 arboard = "3"
 rust_xlsxwriter = "0.79"
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 eframe = "0.29"
 # No TLS at all: the app can only speak plain HTTP to Ollama on 127.0.0.1.
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart"] }
@@ -42,3 +45,7 @@ opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
+
+# Embeds assets/lizi.ico as the .exe icon (Windows only; skipped if the resource compiler is missing).
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

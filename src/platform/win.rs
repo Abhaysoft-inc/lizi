@@ -8,7 +8,6 @@ use anyhow::{anyhow, bail, Result};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::size_of;
-use std::os::windows::process::CommandExt;
 
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
@@ -35,10 +34,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, GetCursorPos, GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, PostThreadMessageW, SetForegroundWindow, SetWindowPos, ShowWindow,
-    HWND_TOPMOST, MSG, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, WM_APP, WM_HOTKEY,
+    HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, SW_HIDE, SW_RESTORE, SW_SHOWNORMAL, WM_APP, WM_HOTKEY,
 };
 
-const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 
 fn hwnd(v: isize) -> HWND {
     HWND(v as *mut c_void)
@@ -231,6 +229,9 @@ fn register_hotkeys() -> Vec<String> {
         unsafe {
             let _ = UnregisterHotKey(HWND::default(), id);
         }
+        if id == 2 && !s.voice_enabled {
+            continue; // voice switched off in the Dashboard
+        }
         let Some((mods, vk)) = crate::hotkey::parse(&combo) else {
             errs.push(format!("invalid shortcut '{combo}'"));
             continue;
@@ -361,6 +362,29 @@ pub fn show_popup() {
     }
 }
 
+/// Shows the island (top-centre) WITHOUT taking focus: for notices and timers,
+/// so it never interrupts what you're typing.
+pub fn show_popup_quiet() {
+    let Some(h) = find_own() else { return };
+    unsafe {
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        let mut wr = RECT::default();
+        let _ = GetWindowRect(h, &mut wr);
+        let ww = wr.right - wr.left;
+        let mon = MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let (mut x, mut y) = (p.x - ww / 2, 0);
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let wa = mi.rcWork;
+            x = wa.left + (wa.right - wa.left - ww) / 2;
+            y = wa.top;
+        }
+        let _ = SetWindowPos(h, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+    }
+}
+
 pub fn hide_popup() {
     if let Some(h) = find_own() {
         unsafe {
@@ -402,6 +426,52 @@ pub fn send_ctrl_v() {
     }
 }
 
+/// Presses a key with modifiers (hotkey::MOD_* bits), e.g. Ctrl+S.
+pub fn send_combo(mods: u32, vk: u32) {
+    use crate::hotkey::{MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
+    let mod_keys: Vec<VIRTUAL_KEY> = [
+        (MOD_CONTROL, VK_CONTROL),
+        (MOD_SHIFT, VIRTUAL_KEY(0x10)),
+        (MOD_ALT, VIRTUAL_KEY(0x12)),
+        (MOD_WIN, VIRTUAL_KEY(0x5B)),
+    ]
+    .iter()
+    .filter(|(m, _)| mods & m != 0)
+    .map(|(_, k)| *k)
+    .collect();
+    let mut inputs: Vec<INPUT> = mod_keys.iter().map(|k| key(*k, false)).collect();
+    inputs.push(key(VIRTUAL_KEY(vk as u16), false));
+    inputs.push(key(VIRTUAL_KEY(vk as u16), true));
+    inputs.extend(mod_keys.iter().rev().map(|k| key(*k, true)));
+    unsafe {
+        SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
+}
+
+/// Volume via the media keys (each press ≈ 2%). "set" = to 0 then up.
+pub fn volume(action: &str, level: u32) {
+    const UP: u16 = 0xAF;
+    const DOWN: u16 = 0xAE;
+    const MUTE: u16 = 0xAD;
+    let press = |vk: u16, times: u32| {
+        for _ in 0..times {
+            let inputs = [key(VIRTUAL_KEY(vk), false), key(VIRTUAL_KEY(vk), true)];
+            unsafe {
+                SendInput(&inputs, size_of::<INPUT>() as i32);
+            }
+        }
+    };
+    match action {
+        "mute" => press(MUTE, 1),
+        "up" => press(UP, (level / 2).max(1)),
+        "down" => press(DOWN, (level / 2).max(1)),
+        _ => {
+            press(DOWN, 50);
+            press(UP, level / 2);
+        }
+    }
+}
+
 pub fn send_enter() {
     let inputs = [key(VK_RETURN, false), key(VK_RETURN, true)];
     unsafe {
@@ -409,23 +479,6 @@ pub fn send_enter() {
     }
 }
 
-/// Runs a command in a new console window that stays open.
-pub fn spawn_console(cmd: &str, shell: &str) -> Result<()> {
-    let mut c = match shell {
-        "cmd" => {
-            let mut c = std::process::Command::new("cmd");
-            c.arg("/K").raw_arg(cmd);
-            c
-        }
-        _ => {
-            let mut c = std::process::Command::new("powershell");
-            c.args(["-NoExit", "-Command", cmd]);
-            c
-        }
-    };
-    c.creation_flags(CREATE_NEW_CONSOLE).spawn()?;
-    Ok(())
-}
 
 pub fn open_file(path: &std::path::Path) -> Result<()> {
     std::process::Command::new("explorer").arg(path).spawn()?;

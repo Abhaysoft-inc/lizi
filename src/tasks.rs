@@ -11,12 +11,27 @@ use base64::Engine;
 
 pub type Outcome = (String, Action, String);
 
-/// Prepends the spoken request (if any) to the screen text.
-fn with_request(request: Option<&str>, body: &str) -> String {
-    match request {
-        Some(r) => format!("User asked: {r}\n\nScreen text:\n{body}"),
-        None => body.to_string(),
+/// Extra context for a model call.
+#[derive(Default)]
+pub struct Ctx<'a> {
+    /// What the user said (voice mode).
+    pub request: Option<&'a str>,
+    /// Recalled memories, already formatted.
+    pub memory: Option<&'a str>,
+}
+
+/// Memory block, then the spoken request, then the screen text.
+fn with_request(ctx: &Ctx, body: &str) -> String {
+    let mut u = String::new();
+    if let Some(m) = ctx.memory {
+        u.push_str(m);
+        u.push_str("\n\n");
     }
+    match ctx.request {
+        Some(r) => u.push_str(&format!("User asked: {r}\n\nScreen text:\n{body}")),
+        None => u.push_str(body),
+    }
+    u
 }
 
 fn last_lines(text: &str, n: usize) -> String {
@@ -29,9 +44,9 @@ fn tail_chars(text: &str, n: usize) -> String {
     chars[chars.len().saturating_sub(n)..].iter().collect()
 }
 
-pub fn terminal(llm: &Llm, text: &str, request: Option<&str>) -> Result<Outcome> {
+pub fn terminal(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
     let model = config::code_model();
-    let user = with_request(request, &last_lines(text, config::TERMINAL_MAX_LINES));
+    let user = with_request(ctx, &last_lines(text, config::TERMINAL_MAX_LINES));
     let v = llm.chat_json(&model, prompts::TERMINAL, &user, None, 120)?;
     let cmd = field(&v, "command");
     if cmd.is_empty() {
@@ -62,33 +77,43 @@ pub fn reply(
     width: u32,
     height: u32,
     text: &str,
-    request: Option<&str>,
+    ctx: &Ctx,
 ) -> Result<Outcome> {
     let model = config::text_model();
     let bubbles = chat::parse(ocr, width as f32, height as f32);
-    let user = match chat::latest_incoming(&bubbles) {
+    let latest_run = chat::latest_incoming_run(&bubbles);
+    let user = match &latest_run {
         Some(latest) => {
-            let mut u = format!(
-                "Conversation, oldest first (THEM = other person, ME = the user):\n{}\n\nLATEST message to reply to:\nTHEM: {}",
+            let mut u = ctx.memory.map(|m| format!("{m}\n\n")).unwrap_or_default();
+            u += &format!(
+                "Conversation, oldest first (THEM = other person, ME = the user):\n{}\n\nLATEST message(s) from THEM to reply to:\nTHEM: {}",
                 chat::transcript(&bubbles, 12),
-                latest.text
+                latest
             );
-            if let Some(r) = request {
+            if let Some(r) = ctx.request {
                 u.push_str(&format!("\n\nUser asked: {r}"));
             }
             u
         }
         // Layout not recognised: fall back to the raw screen text.
-        None => with_request(request, &tail_chars(text, config::TEXT_MAX_CHARS)),
+        None => with_request(ctx, &tail_chars(text, config::TEXT_MAX_CHARS)),
     };
-    let v = llm.chat_json(&model, prompts::REPLY, &user, None, 160)?;
+    let (prompt, max) = if crate::settings::get().explain_replies {
+        (prompts::REPLY, 160)
+    } else {
+        (prompts::REPLY_FAST, 100)
+    };
+    let v = llm.chat_json(&model, prompt, &user, None, max)?;
     let reply = field(&v, "reply");
     if reply.is_empty() {
         return Err(anyhow!("model gave no reply"));
     }
-    let summary = match chat::latest_incoming(&bubbles) {
-        Some(l) => format!("Replying to: {}", truncate(&l.text, 70)),
-        None => field(&v, "summary"),
+    // Show what the model understood, so a wrong reading is obvious before Approve.
+    let meaning = field(&v, "meaning");
+    let summary = match (&latest_run, meaning.is_empty()) {
+        (Some(_), false) => format!("They: {}", truncate(&meaning, 80)),
+        (Some(l), true) => format!("Replying to: {}", truncate(l, 70)),
+        (None, _) => field(&v, "summary"),
     };
     Ok((summary, Action::Reply { text: reply }, model))
 }
@@ -98,9 +123,9 @@ fn truncate(s: &str, n: usize) -> String {
     if c.len() <= n { s.to_string() } else { format!("{}…", c[..n].iter().collect::<String>()) }
 }
 
-pub fn generic(llm: &Llm, text: &str, request: Option<&str>) -> Result<Outcome> {
+pub fn generic(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
     let model = config::text_model();
-    let user = with_request(request, &tail_chars(text, config::TEXT_MAX_CHARS));
+    let user = with_request(ctx, &tail_chars(text, config::TEXT_MAX_CHARS));
     let v = llm.chat_json(&model, prompts::GENERIC, &user, None, 130)?;
     let summary = field(&v, "summary");
     let action = match field(&v, "task").as_str() {
@@ -114,11 +139,15 @@ pub fn generic(llm: &Llm, text: &str, request: Option<&str>) -> Result<Outcome> 
 }
 
 /// Downscaled JPEG → vision model. Used when there is little text to OCR.
-pub fn vision(llm: &Llm, cap: &Captured, request: Option<&str>) -> Result<Outcome> {
+pub fn vision(llm: &Llm, cap: &Captured, ctx: &Ctx) -> Result<Outcome> {
     let model = config::vision_model();
     let b64 = to_jpeg_b64(cap)?;
-    let q = request.unwrap_or("What should I do next here?");
-    let v = llm.chat_json(&model, prompts::VISION, q, Some(b64), 160)?;
+    let q = format!(
+        "{}{}",
+        ctx.memory.map(|m| format!("{m}\n\n")).unwrap_or_default(),
+        ctx.request.unwrap_or("What should I do next here?")
+    );
+    let v = llm.chat_json(&model, prompts::VISION, &q, Some(b64), 160)?;
     Ok((field(&v, "summary"), Action::Copy { text: field(&v, "suggestion") }, model))
 }
 
@@ -138,4 +167,26 @@ fn to_jpeg_b64(cap: &Captured) -> Result<String> {
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80).encode_image(&img)?;
     Ok(base64::engine::general_purpose::STANDARD.encode(out))
+}
+
+/// Spoken request → plan of safe tool steps (see agent.rs).
+pub fn agent(llm: &Llm, text: &str, app: &str, title: &str, ocr: &OcrOutput, ctx: &Ctx) -> Result<Outcome> {
+    let model = config::text_model();
+    let request = ctx.request.unwrap_or("");
+    let mut user = String::new();
+    if let Some(m) = ctx.memory {
+        user.push_str(m);
+        user.push_str("\n\n");
+    }
+    let screen: String = text.chars().take(800).collect();
+    user.push_str(&format!("Active window: {app} - {title}\nScreen text (for context):\n{screen}\n\nRequest: {request}"));
+    let v = llm.chat_json(&model, prompts::AGENT, &user, None, 260)?;
+    let (summary, mut steps) = crate::agent::parse_plan(&v)?;
+    // Tables come from OCR geometry, never from the model.
+    for st in steps.iter_mut() {
+        if let crate::agent::Step::SaveTable { rows, .. } = st {
+            *rows = table::extract(&ocr.all_words()).unwrap_or_default();
+        }
+    }
+    Ok((summary, Action::Plan { steps }, model))
 }

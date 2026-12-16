@@ -2,7 +2,9 @@
 
 use crate::audio::{self, Recorder};
 use crate::config;
+use crate::chat;
 use crate::llm::Llm;
+use crate::memory;
 use crate::metrics;
 use crate::platform;
 use crate::router::{self, AppHint};
@@ -196,23 +198,65 @@ fn analyze(
     let t = Instant::now();
     let text = ocr.text();
     let mut task = router::route(hint, &text, ocr.word_count(), config::min_ocr_words(), request);
+    if task == Task::Agent && !crate::settings::get().tasks_enabled {
+        task = Task::Generic; // tasks switched off in the Dashboard
+    }
     let route_ms = ms(t);
+
+    // Memory: recall what's relevant to this moment.
+    let latest = if task == Task::Reply {
+        chat::latest_incoming_run(&chat::parse(&ocr, cap.width as f32, cap.height as f32))
+    } else {
+        None
+    };
+    let query = match (task, request, &latest) {
+        (_, Some(r), _) => format!("{r} {}", cap.title),
+        (Task::Reply, _, Some(l)) => format!("{l} {}", cap.title),
+        (Task::TerminalFix, _, _) => last_lines(&text, 6),
+        (Task::Table, _, _) => String::new(), // tables don't need memory
+        _ => text.chars().take(400).collect(),
+    };
+    let rec = memory::recall(&query, &cap.title, 4);
+    let mem_block = rec.prompt_block();
+    let ctx = tasks::Ctx { request, memory: mem_block.as_deref() };
 
     let t = Instant::now();
     let (summary, action, model) = match task {
-        Task::TerminalFix => tasks::terminal(llm, &text, request)?,
-        Task::Reply => tasks::reply(llm, &ocr, cap.width, cap.height, &text, request)?,
-        Task::Vision => tasks::vision(llm, cap, request)?,
-        Task::Generic => tasks::generic(llm, &text, request)?,
+        Task::TerminalFix => tasks::terminal(llm, &text, &ctx)?,
+        Task::Reply => tasks::reply(llm, &ocr, cap.width, cap.height, &text, &ctx)?,
+        Task::Vision => tasks::vision(llm, cap, &ctx)?,
+        Task::Generic => tasks::generic(llm, &text, &ctx)?,
+        Task::Agent => tasks::agent(llm, &text, &cap.process, &cap.title, &ocr, &ctx)?,
         Task::Table => match tasks::table(&ocr) {
             Some(o) => o,
             None => {
                 task = Task::Generic; // no table visible: fall back to a suggestion
-                tasks::generic(llm, &text, request)?
+                tasks::generic(llm, &text, &ctx)?
             }
         },
     };
     let model_ms = ms(t);
+
+    // Memory: remember what was seen (background, never slows this reply).
+    let excerpt: String = text.chars().take(500).collect();
+    memory::remember(
+        memory::kind::SCREEN,
+        &cap.process,
+        &cap.title,
+        &format!("{} | {} | seen: {}", task.label(), summary, excerpt),
+        false,
+    );
+    if task == Task::Reply {
+        let bubbles = chat::parse(&ocr, cap.width as f32, cap.height as f32);
+        if !bubbles.is_empty() {
+            memory::remember(memory::kind::CHAT, &cap.process, &cap.title, &chat::transcript(&bubbles, 12), true);
+        }
+    }
+    let context = match (&latest, task) {
+        (Some(l), _) => l.clone(),
+        (None, Task::TerminalFix) => last_lines(&text, 4),
+        _ => summary.clone(),
+    };
 
     let blocked = match &action {
         Action::Command { cmd, .. } => safety::check(cmd),
@@ -227,6 +271,23 @@ fn analyze(
         process: cap.process.clone(),
         blocked,
         heard: None,
-        timings: Timings { stt_ms, capture_ms, ocr_ms, route_ms, model_ms, total_ms: ms(t0), model },
+        memories_used: rec.items.len(),
+        title: cap.title.clone(),
+        context,
+        timings: Timings {
+            stt_ms,
+            memory_ms: rec.ms,
+            capture_ms,
+            ocr_ms,
+            route_ms,
+            model_ms,
+            total_ms: ms(t0),
+            model,
+        },
     })
+}
+
+fn last_lines(text: &str, n: usize) -> String {
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
 }

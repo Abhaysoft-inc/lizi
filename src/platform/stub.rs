@@ -27,12 +27,12 @@ pub fn own_hwnd() -> Option<isize> {
 }
 pub fn show_popup() {}
 pub fn hide_popup() {}
+pub fn show_popup_quiet() {}
+pub fn send_combo(_mods: u32, _vk: u32) {}
+pub fn volume(_action: &str, _level: u32) {}
 pub fn focus_window(_hwnd: isize) {}
 pub fn send_ctrl_v() {}
 pub fn send_enter() {}
-pub fn spawn_console(_cmd: &str, _shell: &str) -> Result<()> {
-    bail!("only implemented on Windows")
-}
 pub fn open_file(_path: &std::path::Path) -> Result<()> {
     bail!("only implemented on Windows")
 }

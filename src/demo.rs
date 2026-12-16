@@ -1,5 +1,5 @@
 //! Preview the UI without OCR or a model:
-//!   $env:DRISHTI_DEMO="command"   (also: table, reply, working, banner, error)
+//!   $env:LIZI_DEMO="command"   (also: table, reply, working, banner, error)
 //! Handy for rehearsing the demo and for styling work.
 
 use crate::types::{Action, Phase, Proposal, Task, Timings};
@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 fn timings(model_ms: f64, model: &str) -> Timings {
     Timings {
         stt_ms: 0.0,
+        memory_ms: 18.0,
         capture_ms: 38.0,
         ocr_ms: 212.0,
         route_ms: 0.1,
@@ -28,6 +29,9 @@ pub fn phase(kind: &str) -> Option<Phase> {
             process: "demo".into(),
             blocked: None,
             heard: None,
+            memories_used: 2,
+            title: "demo".into(),
+            context: String::new(),
         }))
     };
     Some(match kind {
@@ -59,6 +63,25 @@ pub fn phase(kind: &str) -> Option<Phase> {
             },
             timings(820.0, "qwen3-vl:4b-instruct"),
         ),
+        "task" => {
+            use crate::agent::Step;
+            let mut ph = phase("reply")?;
+            if let Phase::Ready(p) = &mut ph {
+                p.task = Task::Agent;
+                p.heard = Some("hackathon naam ka folder bana do desktop pe aur lofi chala do".into());
+                p.summary = "Create folder and play lofi".into();
+                p.action = Action::Plan {
+                    steps: vec![
+                        Step::CreateFolder { path: "Desktop/hackathon".into() },
+                        Step::OpenFolder { path: "Desktop/hackathon".into() },
+                        Step::WebSearch { query: "lofi".into(), site: "youtube".into() },
+                        Step::Volume { action: "set".into(), level: 30 },
+                    ],
+                };
+            }
+            ph
+        }
+        "notice" => Phase::Notice("Done: 4 steps".into(), Instant::now() + Duration::from_secs(3600)),
         "working" => Phase::Working { since: Instant::now(), label: "Reading your screen…" },
         "listening" => Phase::Listening(Instant::now()),
         "voice" => {

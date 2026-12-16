@@ -1,4 +1,4 @@
-//! Dashboard window (`drishti.exe --dashboard`, opened from the tray menu):
+//! Dashboard window (`lizi.exe --dashboard`, opened from the tray menu):
 //! live status, timing stats, run history, and settings that apply instantly.
 
 use crate::config;
@@ -13,16 +13,8 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-// ---------- look (matches the island) ----------
-const BG: Color32 = Color32::from_rgb(14, 14, 18);
-const SIDE: Color32 = Color32::from_rgb(20, 20, 26);
-const CARD: Color32 = Color32::from_rgb(28, 28, 36);
-const TEXT: Color32 = Color32::from_rgb(245, 245, 247);
-const MUTED: Color32 = Color32::from_rgb(150, 150, 165);
-const GREEN: Color32 = Color32::from_rgb(52, 199, 89);
-const AMBER: Color32 = Color32::from_rgb(255, 179, 64);
-const RED: Color32 = Color32::from_rgb(255, 69, 58);
-const BLUE: Color32 = Color32::from_rgb(10, 132, 255);
+use crate::theme::pal;
+
 const TARGET_MS: f64 = 1500.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -32,6 +24,7 @@ enum Tab {
     Models,
     Voice,
     Appearance,
+    Memory,
     History,
     Privacy,
 }
@@ -61,7 +54,7 @@ struct Run {
 }
 
 pub fn run() -> eframe::Result<()> {
-    let icon = egui::IconData { rgba: crate::tray::icon_rgba(64), width: 64, height: 64 };
+    let icon = crate::icons::app_icon(256);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(config::DASHBOARD_TITLE)
@@ -87,6 +80,13 @@ pub struct Dashboard {
     runs_checked: Instant,
     recording: Option<Recording>,
     toast: Option<(String, bool, Instant)>,
+    mem_filter: String,
+    mem_kind: String,
+    mem_items: Vec<crate::memory::Item>,
+    mem_loaded: Option<Instant>,
+    confirm_clear: bool,
+    avatar: egui::TextureHandle,
+    styled_dark: bool,
 }
 
 fn check_port(port: u16) -> bool {
@@ -172,24 +172,19 @@ fn percentile(mut v: Vec<f64>, p: f64) -> f64 {
 }
 
 fn style(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    if let Ok(b) = std::fs::read("C:\\Windows\\Fonts\\segoeui.ttf") {
-        fonts.font_data.insert("segoe".into(), egui::FontData::from_owned(b));
-        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "segoe".into());
-    }
-    ctx.set_fonts(fonts);
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = BG;
-    v.override_text_color = Some(TEXT);
-    v.extreme_bg_color = Color32::from_rgb(20, 20, 26);
-    v.selection.bg_fill = BLUE.linear_multiply(0.5);
+    crate::fonts::install(ctx);
+    let mut v = if pal().dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    v.panel_fill = pal().bg;
+    v.window_fill = pal().bg;
+    v.override_text_color = Some(pal().text);
+    v.extreme_bg_color = pal().field;
+    v.selection.bg_fill = pal().blue.linear_multiply(0.5);
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
         w.rounding = Rounding::same(10.0);
     }
     v.widgets.noninteractive.rounding = Rounding::same(10.0);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(40, 40, 50);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(52, 52, 64);
+    v.widgets.inactive.weak_bg_fill = pal().field;
+    v.widgets.hovered.weak_bg_fill = pal().frost(60);
     ctx.set_visuals(v);
     ctx.style_mut(|s| {
         s.spacing.item_spacing = vec2(10.0, 10.0);
@@ -202,7 +197,7 @@ fn style(ctx: &egui::Context) {
 
 fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::none()
-        .fill(CARD)
+        .fill(pal().card)
         .rounding(Rounding::same(16.0))
         .inner_margin(vec2(18.0, 16.0))
         .show(ui, |ui| {
@@ -215,16 +210,16 @@ fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 fn section(ui: &mut Ui, title: &str, sub: &str) {
     ui.label(RichText::new(title).size(16.0).strong());
     if !sub.is_empty() {
-        ui.label(RichText::new(sub).color(MUTED).size(13.0));
+        ui.label(RichText::new(sub).color(pal().muted).size(13.0));
     }
     ui.add_space(4.0);
 }
 
 fn status_pill(ui: &mut Ui, label: &str, state: Option<bool>, detail: &str) {
     let (c, t) = match state {
-        Some(true) => (GREEN, "Running"),
-        Some(false) => (RED, "Not running"),
-        None => (MUTED, "Checking…"),
+        Some(true) => (pal().green, "Running"),
+        Some(false) => (pal().red, "Not running"),
+        None => (pal().muted, "Checking…"),
     };
     card(ui, |ui| {
         ui.horizontal(|ui| {
@@ -235,21 +230,51 @@ fn status_pill(ui: &mut Ui, label: &str, state: Option<bool>, detail: &str) {
                 ui.label(RichText::new(t).color(c));
             });
         });
-        ui.label(RichText::new(detail).color(MUTED).size(12.5));
+        ui.label(RichText::new(detail).color(pal().muted).size(12.5));
     });
 }
 
 fn stat(ui: &mut Ui, value: String, label: &str, color: Color32) {
     card(ui, |ui| {
         ui.label(RichText::new(value).size(26.0).strong().color(color));
-        ui.label(RichText::new(label).color(MUTED).size(12.5));
+        ui.label(RichText::new(label).color(pal().muted).size(12.5));
     });
+}
+
+/// iOS-style switch. Returns true when flipped.
+fn switch(ui: &mut Ui, on: &mut bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+    }
+    let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.15);
+    let p = ui.painter();
+    let bg = if *on { pal().green } else { pal().frost(70) };
+    p.rect_filled(rect, 12.0, bg);
+    let x = egui::lerp((rect.left() + 12.0)..=(rect.right() - 12.0), t);
+    p.circle_filled(pos2(x, rect.center().y), 9.5, Color32::WHITE);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// A labelled switch row. Returns true when flipped.
+fn switch_row(ui: &mut Ui, on: &mut bool, title: &str, sub: &str) -> bool {
+    let mut flipped = false;
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new(title).strong());
+            ui.label(RichText::new(sub).color(pal().muted).size(12.5));
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            flipped = switch(ui, on);
+        });
+    });
+    flipped
 }
 
 fn primary(ui: &mut Ui, text: &str) -> bool {
     ui.add(
-        egui::Button::new(RichText::new(text).color(Color32::from_rgb(10, 10, 12)).strong())
-            .fill(Color32::from_rgb(245, 245, 247))
+        egui::Button::new(RichText::new(text).color(pal().on_primary).strong())
+            .fill(pal().primary)
             .rounding(Rounding::same(999.0)),
     )
     .clicked()
@@ -265,11 +290,11 @@ fn model_combo(ui: &mut Ui, id: &str, value: &mut String, models: &[String], all
             ui.selectable_value(value, m.clone(), m);
         }
         if models.is_empty() {
-            ui.label(RichText::new("Ollama not reachable: no models listed").color(MUTED));
+            ui.label(RichText::new("Ollama not reachable: no models listed").color(pal().muted));
         }
     });
     if !value.is_empty() && !models.is_empty() && !models.contains(value) {
-        ui.label(RichText::new(format!("⚠ '{value}' is not pulled. Run: ollama pull {value}")).color(AMBER).size(12.5));
+        ui.label(RichText::new(format!("⚠ '{value}' is not pulled. Run: ollama pull {value}")).color(pal().amber).size(12.5));
     }
 }
 
@@ -279,13 +304,14 @@ impl Dashboard {
         let status = Arc::new(Mutex::new(Status::default()));
         spawn_status_poller(status.clone(), ctx.clone());
         let s = settings::get();
-        // Optional start page, e.g. DRISHTI_DASH_TAB=models (handy for screenshots).
-        let tab = match std::env::var("DRISHTI_DASH_TAB").unwrap_or_default().as_str() {
+        // Optional start page, e.g. LIZI_DASH_TAB=models (handy for screenshots).
+        let tab = match std::env::var("LIZI_DASH_TAB").unwrap_or_default().as_str() {
             "shortcuts" => Tab::Shortcuts,
             "models" => Tab::Models,
             "voice" => Tab::Voice,
             "appearance" => Tab::Appearance,
             "history" => Tab::History,
+            "memory" => Tab::Memory,
             "privacy" => Tab::Privacy,
             _ => Tab::Overview,
         };
@@ -299,6 +325,13 @@ impl Dashboard {
             runs_checked: Instant::now(),
             recording: None,
             toast: None,
+            mem_filter: String::new(),
+            mem_kind: String::new(),
+            mem_items: vec![],
+            mem_loaded: None,
+            confirm_clear: false,
+            avatar: crate::icons::face_texture(ctx),
+            styled_dark: pal().dark,
         }
     }
 
@@ -342,9 +375,142 @@ impl Dashboard {
             Ok(()) => {
                 self.edit = s.clone();
                 self.saved = s;
-                self.toast("Saved. Drishti picked up the changes.", true);
+                self.toast("Saved. Lizi picked up the changes.", true);
             }
             Err(e) => self.toast(format!("Could not save: {e}"), false),
+        }
+    }
+
+    /// Saves feature switches immediately (other unsaved edits stay unsaved).
+    fn save_switches(&mut self) {
+        let mut s = self.saved.clone();
+        s.memory_enabled = self.edit.memory_enabled;
+        s.voice_enabled = self.edit.voice_enabled;
+        s.tasks_enabled = self.edit.tasks_enabled;
+        s.explain_replies = self.edit.explain_replies;
+        match settings::save(&s) {
+            Ok(()) => {
+                self.saved = s;
+                self.toast("Saved. Lizi picked up the change.", true);
+            }
+            Err(e) => self.toast(format!("Could not save: {e}"), false),
+        }
+    }
+
+    fn features(&mut self, ui: &mut Ui) {
+        card(ui, |ui| {
+            section(ui, "Features", "Switch things on or off. Changes apply instantly.");
+            let mut changed = false;
+            changed |= switch_row(ui, &mut self.edit.memory_enabled, "Memory",
+                "Remember what Lizi sees and what you approve, for more relevant answers");
+            ui.separator();
+            changed |= switch_row(ui, &mut self.edit.voice_enabled, "Voice",
+                &format!("{} to talk to Lizi (restart Lizi to start/stop the speech engine)", self.saved.voice_hotkey));
+            ui.separator();
+            changed |= switch_row(ui, &mut self.edit.tasks_enabled, "Tasks",
+                "Voice commands that do things: open apps, files, volume, timers…");
+            ui.separator();
+            changed |= switch_row(ui, &mut self.edit.explain_replies, "Explain before replying",
+                "Shows \"They: …\" so replies are more accurate (≈0.2 s slower)");
+            if changed {
+                self.save_switches();
+            }
+        });
+    }
+
+    fn memory_page(&mut self, ui: &mut Ui) {
+        if self.mem_loaded.map_or(true, |t| t.elapsed() > Duration::from_secs(3)) {
+            let kind = (!self.mem_kind.is_empty()).then_some(self.mem_kind.as_str());
+            self.mem_items = crate::memory::list(&self.mem_filter, kind, 300);
+            self.mem_loaded = Some(Instant::now());
+        }
+        ui.horizontal(|ui| {
+            ui.heading("Memory");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.confirm_clear {
+                    if ui.button(RichText::new("Yes, delete all").color(pal().red)).clicked() {
+                        match crate::memory::clear() {
+                            Ok(()) => self.toast("Memory cleared", true),
+                            Err(e) => self.toast(format!("Could not clear: {e}"), false),
+                        }
+                        self.confirm_clear = false;
+                        self.mem_loaded = None;
+                    }
+                    if ui.button("Keep").clicked() {
+                        self.confirm_clear = false;
+                    }
+                } else if ui.button("Clear all").clicked() {
+                    self.confirm_clear = true;
+                }
+                if ui.button("Open folder").clicked() {
+                    if let Some(d) = crate::memory::path().parent() {
+                        let _ = platform::open_file(d);
+                    }
+                }
+            });
+        });
+        ui.label(RichText::new(format!("{} items · {}", crate::memory::count(), crate::memory::path().display())).color(pal().muted).size(12.5));
+
+        card(ui, |ui| {
+            if switch_row(ui, &mut self.edit.memory_enabled, "Remember things",
+                "Off = Lizi stops saving and stops using memories") {
+                self.save_switches();
+            }
+        });
+
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.mem_filter).hint_text("Search memories…").desired_width(220.0));
+            if r.changed() {
+                self.mem_loaded = None;
+            }
+            for (k, name) in [("", "All"), ("reply", "Replies"), ("chat", "Chats"), ("screen", "Screens"), ("fix", "Fixes"), ("task", "Tasks")] {
+                if ui.selectable_label(self.mem_kind == k, name).clicked() {
+                    self.mem_kind = k.to_string();
+                    self.mem_loaded = None;
+                }
+            }
+        });
+
+        if self.mem_items.is_empty() {
+            card(ui, |ui| {
+                ui.label(RichText::new("Nothing here yet. Use Lizi for a bit and memories will show up.").color(pal().muted));
+            });
+            return;
+        }
+        let now = chrono::Utc::now().timestamp();
+        let mut delete = None;
+        for it in &self.mem_items {
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (c, name) = match it.kind.as_str() {
+                        "reply" => (pal().green, "Reply"),
+                        "chat" => (pal().blue, "Chat"),
+                        "fix" => (pal().amber, "Fix"),
+                        "task" => (pal().amber, "Task"),
+                        _ => (pal().muted, "Screen"),
+                    };
+                    egui::Frame::none().fill(c.linear_multiply(0.25)).rounding(Rounding::same(999.0)).inner_margin(vec2(9.0, 2.0))
+                        .show(ui, |ui| ui.label(RichText::new(name).color(c).size(12.0).strong()));
+                    let age = (now - it.ts).max(0);
+                    let ago = if age < 3600 { format!("{} min ago", age / 60) } else if age < 86_400 { format!("{} h ago", age / 3600) } else { format!("{} d ago", age / 86_400) };
+                    ui.label(RichText::new(format!("{ago} · {} · {}", it.app, it.title)).color(pal().muted).size(12.5));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui.small_button("Delete").clicked() {
+                            delete = Some(it.id);
+                        }
+                    });
+                });
+                let short: String = it.text.chars().take(240).collect();
+                let more = it.text.chars().count() > 240;
+                let r = ui.label(if more { format!("{short}…") } else { short });
+                if more {
+                    r.on_hover_text(&it.text);
+                }
+            });
+        }
+        if let Some(id) = delete {
+            let _ = crate::memory::delete(id);
+            self.mem_loaded = None;
         }
     }
 
@@ -353,13 +519,14 @@ impl Dashboard {
     fn overview(&mut self, ui: &mut Ui) {
         let st = self.status.lock().unwrap().clone();
         ui.heading("Overview");
-        ui.label(RichText::new("Everything runs on this laptop. Nothing is sent to the internet.").color(MUTED));
+        ui.label(RichText::new("Everything runs on this laptop. Nothing is sent to the internet.").color(pal().muted));
         ui.add_space(6.0);
 
+        self.features(ui);
         ui.columns(3, |c| {
             status_pill(&mut c[0], "Ollama", st.ollama, &format!("{} models installed", st.models.len()));
             status_pill(&mut c[1], "Whisper (voice)", st.whisper, &format!("127.0.0.1:{}", config::WHISPER_PORT));
-            status_pill(&mut c[2], "Drishti", Some(platform::own_hwnd().is_some()), "tray app with shortcuts");
+            status_pill(&mut c[2], "Lizi", Some(platform::own_hwnd().is_some()), "tray app with shortcuts");
         });
 
         let totals: Vec<f64> = self.runs.iter().map(|r| r.total_ms).collect();
@@ -367,14 +534,14 @@ impl Dashboard {
         let pct = if totals.is_empty() { 0.0 } else { under as f64 * 100.0 / totals.len() as f64 };
         let p50 = percentile(totals.clone(), 0.5);
         let p95 = percentile(totals.clone(), 0.95);
-        let col = |ms: f64| if ms < TARGET_MS { GREEN } else { AMBER };
+        let col = |ms: f64| if ms < TARGET_MS { pal().green } else { pal().amber };
 
         ui.add_space(4.0);
         ui.columns(4, |c| {
-            stat(&mut c[0], format!("{}", totals.len()), "runs", TEXT);
+            stat(&mut c[0], format!("{}", totals.len()), "runs", pal().text);
             stat(&mut c[1], format!("{:.2} s", p50 / 1000.0), "median (p50)", col(p50));
             stat(&mut c[2], format!("{:.2} s", p95 / 1000.0), "p95", col(p95));
-            stat(&mut c[3], format!("{pct:.0}%"), "under 1.5 s", if pct >= 80.0 { GREEN } else { AMBER });
+            stat(&mut c[3], format!("{pct:.0}%"), "under 1.5 s", if pct >= 80.0 { pal().green } else { pal().amber });
         });
 
         ui.add_space(4.0);
@@ -391,7 +558,7 @@ impl Dashboard {
             tasks.dedup();
             egui::Grid::new("bytask").num_columns(4).spacing(vec2(28.0, 8.0)).show(ui, |ui| {
                 for h in ["Task", "Runs", "Median", "Fastest"] {
-                    ui.label(RichText::new(h).color(MUTED).size(12.5));
+                    ui.label(RichText::new(h).color(pal().muted).size(12.5));
                 }
                 ui.end_row();
                 for t in tasks {
@@ -412,9 +579,9 @@ impl Dashboard {
         let runs: Vec<&Run> = self.runs.iter().rev().take(40).collect::<Vec<_>>().into_iter().rev().collect();
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 170.0), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(rect, 10.0, Color32::from_rgb(20, 20, 26));
+        p.rect_filled(rect, 10.0, pal().field);
         if runs.is_empty() {
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, "No runs yet. Press your shortcut in any app.", egui::FontId::proportional(13.0), MUTED);
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, "No runs yet. Press your shortcut in any app.", egui::FontId::proportional(13.0), pal().muted);
             return;
         }
         let max = runs.iter().map(|r| r.total_ms).fold(2000.0, f64::max);
@@ -426,7 +593,7 @@ impl Dashboard {
         for (i, r) in runs.iter().enumerate() {
             let x = inner.left() + slot * i as f32 + slot * 0.18;
             let bar = Rect::from_min_max(pos2(x, y_of(r.total_ms)), pos2(x + slot * 0.64, inner.bottom()));
-            let c = if r.total_ms < TARGET_MS { GREEN } else { AMBER };
+            let c = if r.total_ms < TARGET_MS { pal().green } else { pal().amber };
             let hit = resp.hover_pos().map_or(false, |hp| hp.x >= x - slot * 0.18 && hp.x < x + slot * 0.82);
             p.rect_filled(bar, 4.0, if hit { c } else { c.linear_multiply(0.75) });
             if hit {
@@ -434,8 +601,8 @@ impl Dashboard {
             }
         }
         let ty = y_of(TARGET_MS);
-        p.line_segment([pos2(inner.left(), ty), pos2(inner.right(), ty)], Stroke::new(1.0_f32, Color32::from_white_alpha(90)));
-        p.text(pos2(inner.right(), ty - 3.0), egui::Align2::RIGHT_BOTTOM, "1.5 s", egui::FontId::proportional(11.0), MUTED);
+        p.line_segment([pos2(inner.left(), ty), pos2(inner.right(), ty)], Stroke::new(1.0_f32, pal().frost(110)));
+        p.text(pos2(inner.right(), ty - 3.0), egui::Align2::RIGHT_BOTTOM, "1.5 s", egui::FontId::proportional(11.0), pal().muted);
         if let Some(r) = hovered {
             resp.on_hover_text(format!(
                 "{}  ·  {}  ·  {}\ntotal {:.2} s  (ocr {:.0} ms, model {:.0} ms)\nmodel: {}",
@@ -449,7 +616,7 @@ impl Dashboard {
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.label(RichText::new(title).strong());
-                ui.label(RichText::new(sub).color(MUTED).size(12.5));
+                ui.label(RichText::new(sub).color(pal().muted).size(12.5));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = if rec { "Cancel" } else { "Change" };
@@ -461,9 +628,9 @@ impl Dashboard {
                     Recording::Voice => &self.edit.voice_hotkey,
                 };
                 let (text, fill) = if rec {
-                    ("Press the new keys…".to_string(), BLUE.linear_multiply(0.35))
+                    ("Press the new keys…".to_string(), pal().blue.linear_multiply(0.35))
                 } else {
-                    (value.clone(), Color32::from_rgb(40, 40, 50))
+                    (value.clone(), pal().field)
                 };
                 egui::Frame::none().fill(fill).rounding(Rounding::same(10.0)).inner_margin(vec2(14.0, 7.0)).show(ui, |ui| {
                     ui.label(RichText::new(text).monospace().strong());
@@ -514,7 +681,7 @@ impl Dashboard {
 
     fn shortcuts(&mut self, ui: &mut Ui) {
         ui.heading("Shortcuts");
-        ui.label(RichText::new("Click Change, then press the new key combination (Esc to cancel).").color(MUTED));
+        ui.label(RichText::new("Click Change, then press the new key combination (Esc to cancel).").color(pal().muted));
         card(ui, |ui| {
             self.shortcut_row(ui, Recording::Act, "Read screen", "Captures the active window and suggests the next step");
             ui.separator();
@@ -523,9 +690,9 @@ impl Dashboard {
         card(ui, |ui| {
             section(ui, "In the island", "");
             egui::Grid::new("fixedkeys").spacing(vec2(30.0, 8.0)).show(ui, |ui| {
-                for (k, d) in [("Ctrl+Enter", "Approve"), ("Esc", "Cancel"), ("Click outside", "Cancel")] {
+                for (k, d) in [("Tab", "Approve"), ("Esc", "Cancel"), ("Click outside", "Cancel")] {
                     ui.label(RichText::new(k).monospace());
-                    ui.label(RichText::new(d).color(MUTED));
+                    ui.label(RichText::new(d).color(pal().muted));
                     ui.end_row();
                 }
             });
@@ -535,7 +702,7 @@ impl Dashboard {
     fn models(&mut self, ui: &mut Ui) {
         let models = self.status.lock().unwrap().models.clone();
         ui.heading("Models");
-        ui.label(RichText::new("All models run in Ollama on this laptop. On a 6 GB GPU, keep them small.").color(MUTED));
+        ui.label(RichText::new("All models run in Ollama on this laptop. On a 6 GB GPU, keep them small.").color(pal().muted));
         card(ui, |ui| {
             section(ui, "Text model", "Terminal fixes, replies and suggestions. Fastest on your RTX 3050: qwen3:1.7b (≈1.0 s).");
             model_combo(ui, "text", &mut self.edit.text_model, &models, false);
@@ -555,7 +722,7 @@ impl Dashboard {
     fn voice(&mut self, ui: &mut Ui) {
         let whisper = self.status.lock().unwrap().whisper;
         ui.heading("Voice");
-        ui.label(RichText::new("Speech-to-text runs in whisper.cpp on this laptop. Audio is never saved.").color(MUTED));
+        ui.label(RichText::new("Speech-to-text runs in whisper.cpp on this laptop. Audio is never saved.").color(pal().muted));
         status_pill(ui, "Whisper server", whisper, "Started automatically from the drishti-rs\\whisper folder (run setup.bat once).");
         card(ui, |ui| {
             section(ui, "Language", "Auto handles English, Hindi and Hinglish. A fixed language is slightly faster.");
@@ -568,7 +735,7 @@ impl Dashboard {
                 ui.selectable_value(&mut self.edit.whisper_lang, "en".into(), "English");
                 ui.selectable_value(&mut self.edit.whisper_lang, "hi".into(), "Hindi");
             });
-            ui.label(RichText::new("Language changes apply after restarting Drishti (whisper-server restarts).").color(MUTED).size(12.0));
+            ui.label(RichText::new("Language changes apply after restarting Lizi (whisper-server restarts).").color(pal().muted).size(12.0));
         });
         card(ui, |ui| {
             section(ui, "Listening", "");
@@ -579,6 +746,22 @@ impl Dashboard {
 
     fn appearance(&mut self, ui: &mut Ui) {
         ui.heading("Appearance");
+        card(ui, |ui| {
+            section(ui, "Theme", "Colours come from Lizi's icon.");
+            ui.horizontal(|ui| {
+                for (key, name) in [("dark", "Cozy dark"), ("light", "Cozy light (peach)")] {
+                    if ui.selectable_label(self.edit.theme == key, name).clicked() && self.edit.theme != key {
+                        self.edit.theme = key.into();
+                        let mut s = self.saved.clone();
+                        s.theme = key.into();
+                        if settings::save(&s).is_ok() {
+                            self.saved.theme = key.into();
+                            self.toast("Theme applied", true);
+                        }
+                    }
+                }
+            });
+        });
         card(ui, |ui| {
             section(ui, "Island glass", "Lower = more see-through (harder to read over busy wallpapers).");
             let mut a = self.edit.glass_alpha as f32;
@@ -591,14 +774,14 @@ impl Dashboard {
                 p.rect_filled(Rect::from_min_size(pos2(r.left() + i as f32 * 120.0, r.top()), vec2(120.0, 46.0)), 0.0, *c);
             }
             let pill = r.shrink2(vec2(30.0, 5.0));
-            p.rect_filled(pill, 18.0, Color32::from_rgba_unmultiplied(16, 16, 20, self.edit.glass_alpha));
+            p.rect_filled(pill, 18.0, pal().glass(self.edit.glass_alpha));
             p.rect_stroke(pill, 18.0, Stroke::new(1.0_f32, Color32::from_white_alpha(34)));
-            p.text(pill.center(), egui::Align2::CENTER_CENTER, "Reading your screen…", egui::FontId::proportional(14.0), TEXT);
+            p.text(pill.center(), egui::Align2::CENTER_CENTER, "Reading your screen…", egui::FontId::proportional(14.0), pal().text);
         });
         card(ui, |ui| {
             section(ui, "Chat apps", "Share of the window taken by the chat list on the left (ignored when picking the message to reply to).");
             ui.add(egui::Slider::new(&mut self.edit.chat_sidebar, 0.0..=0.5).step_by(0.01).text("chat list width"));
-            ui.label(RichText::new("WhatsApp desktop maximised ≈ 0.28. WhatsApp Web in a narrow window: try 0.35–0.40.").color(MUTED).size(12.5));
+            ui.label(RichText::new("WhatsApp desktop maximised ≈ 0.28. WhatsApp Web in a narrow window: try 0.35–0.40.").color(pal().muted).size(12.5));
         });
     }
 
@@ -611,21 +794,21 @@ impl Dashboard {
                 }
             });
         });
-        ui.label(RichText::new("Timings only: screen content and replies are never stored.").color(MUTED));
+        ui.label(RichText::new("Timings only: screen content and replies are never stored.").color(pal().muted));
         card(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 egui::Grid::new("hist").striped(true).num_columns(6).spacing(vec2(22.0, 8.0)).show(ui, |ui| {
                     for h in ["Time", "Task", "App", "OCR", "Model", "Total"] {
-                        ui.label(RichText::new(h).color(MUTED).size(12.5));
+                        ui.label(RichText::new(h).color(pal().muted).size(12.5));
                     }
                     ui.end_row();
                     for r in self.runs.iter().rev().take(200) {
                         ui.label(RichText::new(&r.time).size(13.0));
                         ui.label(&r.task);
-                        ui.label(RichText::new(&r.app).color(MUTED));
+                        ui.label(RichText::new(&r.app).color(pal().muted));
                         ui.label(format!("{:.0} ms", r.ocr_ms));
                         ui.label(format!("{:.0} ms", r.model_ms));
-                        let c = if r.total_ms < TARGET_MS { GREEN } else { AMBER };
+                        let c = if r.total_ms < TARGET_MS { pal().green } else { pal().amber };
                         ui.label(RichText::new(format!("{:.2} s", r.total_ms / 1000.0)).color(c).strong());
                         ui.end_row();
                     }
@@ -638,22 +821,30 @@ impl Dashboard {
         ui.heading("Privacy");
         card(ui, |ui| {
             section(ui, "What leaves this laptop", "");
-            ui.label(RichText::new("Nothing.").size(20.0).strong().color(GREEN));
+            ui.label(RichText::new("Nothing.").size(20.0).strong().color(pal().green));
             for line in [
                 "Screenshots are captured into memory, read with Windows OCR, and discarded.",
                 "The AI model runs in Ollama at 127.0.0.1:11434 (this computer only).",
                 "Voice is transcribed by whisper.cpp at 127.0.0.1:8178 (this computer only). Audio is never saved.",
                 "The app's HTTP library is built without HTTPS support, so it cannot reach the internet.",
                 "Nothing runs, is pasted, or is saved until you click Approve.",
+                "Memory lives in %APPDATA%\\Lizi\\memory.db on this laptop. You can clear it any time.",
             ] {
                 ui.label(format!("•  {line}"));
+            }
+        });
+        card(ui, |ui| {
+            section(ui, "Memory", "Stored only on this laptop. See, search and delete it on the Memory page.");
+            ui.label(RichText::new("Never stored: password managers, banking / UPI apps, private windows. Long numbers (OTPs, phones, cards) are removed.").color(pal().muted).size(12.5));
+            if ui.button("Open Memory page").clicked() {
+                self.tab = Tab::Memory;
             }
         });
         card(ui, |ui| {
             section(ui, "Prove it in the demo", "");
             for line in [
                 "Turn on airplane mode and run all tasks: they still work.",
-                "Resource Monitor → Network: drishti.exe and ollama.exe send nothing outside.",
+                "Resource Monitor → Network: lizi.exe and ollama.exe send nothing outside.",
                 "netstat -ano | findstr 11434 shows Ollama on 127.0.0.1 only.",
             ] {
                 ui.label(format!("•  {line}"));
@@ -675,6 +866,10 @@ impl Dashboard {
 
 impl eframe::App for Dashboard {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if pal().dark != self.styled_dark {
+            self.styled_dark = pal().dark;
+            style(ctx);
+        }
         self.refresh_runs();
         self.capture_shortcut(ctx);
         ctx.request_repaint_after(Duration::from_secs(2));
@@ -682,15 +877,13 @@ impl eframe::App for Dashboard {
         egui::SidePanel::left("nav")
             .exact_width(210.0)
             .resizable(false)
-            .frame(egui::Frame::none().fill(SIDE).inner_margin(vec2(14.0, 18.0)))
+            .frame(egui::Frame::none().fill(pal().side).inner_margin(vec2(14.0, 18.0)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
-                    let p = ui.painter();
-                    p.circle_filled(r.center(), 14.0, Color32::from_rgb(100, 100, 255));
-                    p.circle_filled(r.center(), 7.5, Color32::WHITE);
-                    p.circle_filled(r.center(), 3.5, Color32::from_rgb(20, 20, 40));
-                    ui.label(RichText::new("Drishti").size(20.0).strong());
+                    let (r, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
+                    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                    ui.painter().image(self.avatar.id(), r, uv, Color32::WHITE);
+                    ui.label(RichText::new("Lizi").size(22.0).strong());
                 });
                 ui.add_space(14.0);
                 for (t, name) in [
@@ -699,12 +892,13 @@ impl eframe::App for Dashboard {
                     (Tab::Models, "Models"),
                     (Tab::Voice, "Voice"),
                     (Tab::Appearance, "Appearance"),
+                    (Tab::Memory, "Memory"),
                     (Tab::History, "History"),
                     (Tab::Privacy, "Privacy"),
                 ] {
                     let sel = self.tab == t;
-                    let b = egui::Button::new(RichText::new(name).size(15.0).color(if sel { TEXT } else { MUTED }))
-                        .fill(if sel { Color32::from_rgb(44, 44, 56) } else { Color32::TRANSPARENT })
+                    let b = egui::Button::new(RichText::new(name).size(15.0).color(if sel { pal().text } else { pal().muted }))
+                        .fill(if sel { pal().card } else { Color32::TRANSPARENT })
                         .rounding(Rounding::same(10.0))
                         .min_size(vec2(182.0, 36.0));
                     if ui.add(b).clicked() {
@@ -713,8 +907,8 @@ impl eframe::App for Dashboard {
                     }
                 }
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    ui.label(RichText::new("on-device · no network").color(GREEN).size(12.0));
-                    ui.label(RichText::new("v0.1 · Kaya PS4").color(MUTED).size(12.0));
+                    ui.label(RichText::new("on-device · no network").color(pal().green).size(12.0));
+                    ui.label(RichText::new("v0.1 · Kaya PS4").color(pal().muted).size(12.0));
                 });
             });
 
@@ -722,12 +916,12 @@ impl eframe::App for Dashboard {
         let settings_tab = matches!(self.tab, Tab::Shortcuts | Tab::Models | Tab::Voice | Tab::Appearance);
         if settings_tab || self.toast.is_some() {
             egui::TopBottomPanel::bottom("savebar")
-                .frame(egui::Frame::none().fill(SIDE).inner_margin(vec2(20.0, 10.0)))
+                .frame(egui::Frame::none().fill(pal().side).inner_margin(vec2(20.0, 10.0)))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         if let Some((m, ok, t)) = &self.toast {
                             if t.elapsed() < Duration::from_secs(5) {
-                                ui.label(RichText::new(m).color(if *ok { GREEN } else { RED }));
+                                ui.label(RichText::new(m).color(if *ok { pal().green } else { pal().red }));
                             }
                         }
                         if settings_tab {
@@ -744,7 +938,7 @@ impl eframe::App for Dashboard {
                                     self.edit = Settings::default();
                                 }
                                 if dirty {
-                                    ui.label(RichText::new("Unsaved changes").color(AMBER));
+                                    ui.label(RichText::new("Unsaved changes").color(pal().amber));
                                 }
                             });
                         }
@@ -753,7 +947,7 @@ impl eframe::App for Dashboard {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(BG).inner_margin(vec2(26.0, 22.0)))
+            .frame(egui::Frame::none().fill(pal().bg).inner_margin(vec2(26.0, 22.0)))
             .show(ctx, |ui| {
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
                     Tab::Overview => self.overview(ui),
@@ -761,6 +955,7 @@ impl eframe::App for Dashboard {
                     Tab::Models => self.models(ui),
                     Tab::Voice => self.voice(ui),
                     Tab::Appearance => self.appearance(ui),
+                    Tab::Memory => self.memory_page(ui),
                     Tab::History => self.history(ui),
                     Tab::Privacy => self.privacy(ui),
                 });

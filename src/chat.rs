@@ -98,8 +98,21 @@ pub fn parse_with(ocr: &OcrOutput, width: f32, height: f32, sidebar: f32) -> Vec
 }
 
 /// The newest message from the other side.
+#[cfg(test)]
 pub fn latest_incoming(bubbles: &[Bubble]) -> Option<&Bubble> {
     bubbles.iter().rev().find(|b| !b.from_me)
+}
+
+/// The other side's latest burst: consecutive THEM bubbles (up to 4) ending at
+/// the newest one, joined in order. People often split one thought across
+/// bubbles ("mai naya folder bana ke isi me" / "website bana de rha").
+pub fn latest_incoming_run(bubbles: &[Bubble]) -> Option<String> {
+    let end = bubbles.iter().rposition(|b| !b.from_me)?;
+    let mut start = end;
+    while start > 0 && !bubbles[start - 1].from_me && end - (start - 1) < 4 {
+        start -= 1;
+    }
+    Some(bubbles[start..=end].iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join(" / "))
 }
 
 /// "THEM: …" / "ME: …" transcript of the last `n` bubbles, oldest first.
@@ -148,6 +161,8 @@ mod tests {
         assert_eq!(latest.text, "Test: Ai ji kuch kariye");
         assert!(b.last().unwrap().from_me);
         assert!(!b.iter().any(|x| x.text.contains("Good Night") || x.text.contains("Today")));
+        // Last burst from THEM = both of Anant's bubbles before my reply.
+        assert_eq!(latest_incoming_run(&b).unwrap(), "Anant KNIT / Wallahi habibi / Test: Ai ji kuch kariye");
         let t = transcript(&b, 20);
         assert!(t.starts_with("ME: Mera naam h ki nahi?"));
         assert!(!t.contains("2:3"));

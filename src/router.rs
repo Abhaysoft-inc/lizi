@@ -66,6 +66,21 @@ pub fn has_error(text: &str) -> bool {
     ERROR_WORDS.iter().any(|w| low.contains(w))
 }
 
+/// Words that mean "do something" (English + Hinglish) → the task agent.
+const ACTION_WORDS: &[&str] = &[
+    "open", "launch", "start ", "search", "google ", "play", "youtube", "go to", "visit",
+    "create", "make a", "make new", "new folder", "new file", "rename", "move ", "save",
+    "volume", "mute", "unmute", "louder", "quieter", "brightness", "lock", "timer", "remind",
+    "type ", "write ", "press", "send", "fill",
+    "kholo", "khol do", "khol", "chalao", "chala do", "laga do", "dhundo", "search karo",
+    "bana do", "banao", "awaaz", "aawaz", "band karo", "bhejo", "bhej do", "likho", "likh do", "yaad dila",
+];
+
+pub fn is_action(request: &str) -> bool {
+    let r = format!(" {} ", request.to_lowercase());
+    ACTION_WORDS.iter().any(|w| r.contains(&format!(" {}", w.trim_end())) )
+}
+
 /// Final routing once OCR text is known. A spoken request can override the app guess.
 pub fn route(hint: AppHint, text: &str, words: usize, min_words: usize, request: Option<&str>) -> Task {
     if let Some(r) = request.map(|r| r.to_lowercase()) {
@@ -76,8 +91,11 @@ pub fn route(hint: AppHint, text: &str, words: usize, min_words: usize, request:
         if hint == AppHint::Terminal && has(&["fix", "error", "command", "run", "install"]) {
             return Task::TerminalFix;
         }
-        if hint != AppHint::Terminal && has(&["reply", "respond", "answer", "jawab", "bol do", "likh do", "message"]) {
+        if hint != AppHint::Terminal && has(&["reply", "respond", "answer", "jawab", "bol do"]) {
             return Task::Reply;
+        }
+        if is_action(&r) {
+            return Task::Agent;
         }
         return if words < min_words { Task::Vision } else { Task::Generic };
     }
@@ -106,5 +124,9 @@ mod tests {
         assert_eq!(route(AppHint::Other, "x", 50, 20, Some("put this table in Excel")), Task::Table);
         assert_eq!(route(AppHint::Chat, "x", 50, 20, Some("summarise this chat")), Task::Generic);
         assert_eq!(route(AppHint::Other, "x", 50, 20, Some("reply saying I'll be late")), Task::Reply);
+        assert_eq!(route(AppHint::Other, "x", 50, 20, Some("open youtube and play lofi")), Task::Agent);
+        assert_eq!(route(AppHint::Chat, "x", 50, 20, Some("awaaz kam karo")), Task::Agent);
+        assert_eq!(route(AppHint::Other, "x", 50, 20, Some("set a timer for 10 minutes")), Task::Agent);
+        assert_eq!(route(AppHint::Other, "x", 50, 20, Some("what is this page about")), Task::Generic);
     }
 }
