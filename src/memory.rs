@@ -491,6 +491,14 @@ mod tests {
 mod e2e {
     use super::*;
 
+    fn wait_for_count(n: i64) {
+        let t = std::time::Instant::now();
+        while count() < n && t.elapsed() < std::time::Duration::from_secs(30) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(count(), n, "memories were not written in time");
+    }
+
     /// remember → recall through the real store (keyword search only: no Ollama in tests).
     #[test]
     fn remember_then_recall() {
@@ -512,7 +520,10 @@ mod e2e {
         // An old look at the same window: must not come back (the live screen is newer).
         remember(kind::SCREEN, "whatsapp.root.exe", "hakathon",
             "Reply | demo talk | seen: old demo messages from this morning", false);
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        // Writes are background threads that first try the embedding model. With no
+        // Ollama running, Windows takes ~2 s to refuse a localhost connection (Linux is
+        // instant), so wait for the rows instead of sleeping a fixed time.
+        wait_for_count(3);
         let r = recall("bhai demo kab hai", "hakathon", 3, &[kind::REPLY, kind::SCREEN, kind::FACT]);
         assert!(!r.items.is_empty(), "nothing recalled");
         assert!(r.items[0].contains("Lab 3"), "{:?}", r.items);
@@ -522,7 +533,7 @@ mod e2e {
         assert!(r.ms < 600.0);
         // A reply never sees earlier replies (models copy them), only facts.
         remember(kind::FACT, "whatsapp.root.exe", "hakathon", "The demo is in Lab 3 at 6 pm on Friday", false);
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        wait_for_count(4);
         let rr = recall("bhai demo kab hai", "hakathon", 4, kind::FOR_REPLY);
         assert!(rr.items.iter().all(|i| i.starts_with("[fact")), "reply saw non-facts: {:?}", rr.items);
         assert!(rr.items.iter().any(|i| i.contains("Friday")), "{:?}", rr.items);
