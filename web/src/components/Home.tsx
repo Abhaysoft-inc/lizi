@@ -3,7 +3,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { APPS, LAYOUTS } from "./apps";
 import { ArrowDown } from "./icons";
-import { Mascot } from "./Mascot";
+import { LiziAscii } from "./LiziAscii";
 import { scrollToId } from "./scroll";
 
 const INTRO = ["Press Ctrl+Shift+Space.", "I read your screen and", "suggest the next step."];
@@ -321,7 +321,7 @@ export function Home() {
                 <path d="M43.25 45.57c6.58-1.39 10.52-1.06 16.5.09.62.12.66 1.02.07 1.25-3.26 1.29-5.14 3.41-5.39 9.54-.02.53-.67.8-1.05.43L42.96 46.57c-.34-.33-.17-.9.29-1Z" />
               </svg>
             </div>
-            <Mascot onPoke={poke} />
+            <LiziAscii onPoke={poke} />
             <div className="hero__intro-wrap">
               <p ref={introRef} className="hero__intro">
                 {INTRO.map((line, li) => (

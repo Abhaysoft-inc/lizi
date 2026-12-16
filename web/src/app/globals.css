@@ -221,6 +221,17 @@ main { flex: 1 0 auto; display: flex; flex-direction: column; }
 .mascot.is-happy .mascot__cheek { opacity: 1; }
 @keyframes bob { 0%, 100% { translate: 0 0; } 50% { translate: 0 -8px; } }
 
+/* the mascot: the Lizi logo as a 3D ASCII object (LiziAscii.tsx) */
+.ascii-cat { position: relative; width: 300px; aspect-ratio: 1; cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+.ascii-cat__float { position: relative; width: 100%; height: 100%; animation: bob 3.4s ease-in-out infinite; transition: scale 0.45s var(--ease-spring); }
+.ascii-cat:active .ascii-cat__float { scale: 0.96; }
+.ascii-cat__pre {
+  position: absolute; inset: 0; margin: 0; font-family: var(--font-mono); font-size: var(--ascii-fs, 4px);
+  line-height: 1; letter-spacing: 0; white-space: pre; font-variant-ligatures: none;
+}
+.ascii-cat__tile { color: var(--night-dim); }
+.ascii-cat__ink { color: var(--ink); text-shadow: 0 0 8px rgba(180, 210, 255, 0.45); }
+
 /* Finder-style app icons that burst out around the mascot */
 .apps { position: absolute; left: 0; top: 0; }
 .file { position: absolute; width: 70px; left: var(--x); top: var(--y); display: flex; flex-direction: column; align-items: center; gap: 14px; cursor: default; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
@@ -424,6 +435,7 @@ main { flex: 1 0 auto; display: flex; flex-direction: column; }
   .hero { --hg: 10px; }
   .hero__intro { font-size: 14px; }
   .mascot { width: 196px; height: 94px; }
+  .ascii-cat { width: 230px; }
   .eye { width: 18px; height: 32px; }
   .file { width: 52px; left: var(--mx); top: var(--my); }
   .file__art { width: 50px; height: 50px; border-radius: 12px; }
