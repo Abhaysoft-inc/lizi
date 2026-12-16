@@ -1,0 +1,120 @@
+# Builds Lizi on Windows and publishes it to GitHub Releases.
+#
+#   git tag v1.0.0 && git push origin v1.0.0   → release "v1.0.0" with notes
+#   push to main                               → rolling "Nightly" pre-release
+#   Actions tab → Release → Run workflow       → same as a push to main
+#
+# Each release has:
+#   Lizi.exe             the app on its own (whisper set up separately)
+#   Lizi-standalone.exe  the app with whisper-server + speech model inside;
+#                        extracted to %LOCALAPPDATA%\Lizi\whisper on first run
+#   SHA256SUMS.txt
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+    branches: [main]
+    # Website / docs-only changes don't need a new build (ignored for tag pushes).
+    paths-ignore: ["web/**", "docs/**", "**.md", ".agents/**", ".claude/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  WHISPER_MODEL: ggml-small-q5_1.bin
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --release --locked
+
+      - name: Build
+        run: cargo build --release --locked
+
+      # whisper.cpp + the 190 MB speech model, cached between runs.
+      # Bump the "-v1" to pick up a newer whisper.cpp release.
+      - name: Cache whisper download
+        uses: actions/cache@v4
+        with:
+          path: ci-cache
+          key: whisper-cpu-${{ env.WHISPER_MODEL }}-v1
+
+      - name: Get whisper.cpp and the speech model
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force ci-cache | Out-Null
+          $zip = "ci-cache/whisper-bin-x64.zip"
+          if (-not (Test-Path $zip)) {
+            # Recent whisper.cpp releases don't always ship Windows zips: look back.
+            $releases = gh api "repos/ggml-org/whisper.cpp/releases?per_page=20" | ConvertFrom-Json
+            $asset = $null
+            foreach ($r in $releases) {
+              if ($r.draft) { continue }
+              $asset = $r.assets | Where-Object { $_.name -eq "whisper-bin-x64.zip" } | Select-Object -First 1
+              if ($asset) { Write-Host "whisper.cpp $($r.tag_name)"; break }
+            }
+            if (-not $asset) { throw "No whisper-bin-x64.zip in the last 20 whisper.cpp releases" }
+            curl.exe -L --fail -o $zip $asset.browser_download_url
+          }
+          $model = "ci-cache/$env:WHISPER_MODEL"
+          if (-not (Test-Path $model)) {
+            curl.exe -L --fail -o $model "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$env:WHISPER_MODEL"
+          }
+          Get-ChildItem ci-cache | Format-Table Name, Length
+
+      - name: Package
+        shell: pwsh
+        run: |
+          python ci/make_standalone.py `
+            --exe target/release/lizi.exe `
+            --whisper-zip ci-cache/whisper-bin-x64.zip `
+            --model "ci-cache/$env:WHISPER_MODEL" `
+            --out dist
+
+      - name: Publish release (tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+
+      - name: Publish Nightly (main)
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $sha = $env:GITHUB_SHA.Substring(0, 7)
+          # Replace the previous nightly (it's fine if there isn't one yet).
+          gh release delete nightly --cleanup-tag --yes 2>$null
+          $global:LASTEXITCODE = 0
+          $notes = "Latest build of main ($sha). For a stable version, use the newest v* release.`n`n" +
+                   "- **Lizi-standalone.exe**: everything in one file, voice included.`n" +
+                   "- **Lizi.exe**: the app only; set up whisper with setup.bat.`n`n" +
+                   "You also need [Ollama](https://ollama.com) with the models (the setup wizard helps)."
+          gh release create nightly dist/* --prerelease --target $env:GITHUB_SHA `
+            --title "Nightly ($sha)" --notes $notes
+
+      - name: Keep the build as an artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: lizi-${{ github.sha }}
+          path: dist/*
+          retention-days: 14
