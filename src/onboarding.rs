@@ -1,25 +1,29 @@
-//! First-run setup wizard (`lizi.exe --onboarding`). Also reachable later from
-//! Dashboard → Overview → "Run setup again". Everything asked here can be changed
-//! afterwards in the Dashboard.
+//! First-run setup (`lizi.exe --onboarding`), also reachable from
+//! Dashboard → Overview → "Run setup again".
 //!
-//! Steps: Welcome → AI engine → Models → Voice → Shortcuts → Preferences → Done.
+//! Four quiet screens: Welcome → Engine → Model → Ready. Only what Lizi needs to
+//! work is asked; voice, memory, theme and the rest keep their defaults and live in
+//! the Dashboard.
 
 use crate::config;
-use crate::dashboard::{card, primary, section, style, switch_row};
+use crate::dashboard::style;
 use crate::hotkey;
+use crate::kit::{self, Size, Variant};
 use crate::platform;
 use crate::settings::{self, Settings};
 use crate::theme::pal;
-use eframe::egui::{self, pos2, vec2, Align, Color32, Key, Layout, Rect, RichText, Rounding, Sense, Ui};
+use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontId, Key, Layout, Rect, RichText, Sense, Stroke, Ui};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const STEPS: [&str; 7] = ["Welcome", "AI engine", "Models", "Voice", "Shortcuts", "Preferences", "Done"];
+const STEPS: usize = 4;
+const W: f32 = 520.0;
+const H: f32 = 500.0;
+const PAD: f32 = 40.0;
 
 #[derive(Clone)]
 enum Conn {
-    Idle,
     Checking,
     Ok(Vec<String>),
     Failed(String),
@@ -35,8 +39,9 @@ pub fn run() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(config::SETUP_TITLE)
-            .with_inner_size([780.0, 600.0])
+            .with_inner_size([W, H])
             .with_resizable(false)
+            .with_maximize_button(false)
             .with_icon(crate::icons::app_icon(256)),
         centered: true,
         ..Default::default()
@@ -59,17 +64,14 @@ fn detect_gpu() -> Option<(String, u32)> {
     Some((name.trim().to_string(), mb.trim().parse().ok()?))
 }
 
-/// Recommended Ollama models for this GPU: (text, vision, why).
+/// Recommended Ollama models for this GPU: (text, vision, one-line why).
 fn recommend(gpu: &Option<(String, u32)>) -> (&'static str, &'static str, String) {
+    let short = |n: &str| n.replace("NVIDIA ", "").replace("GeForce ", "").replace(" Laptop GPU", "");
     match gpu {
-        Some((name, mb)) if *mb >= 10_000 => ("qwen3:4b", "qwen3-vl:8b", format!("{name} ({} GB): room for bigger models", mb / 1024)),
-        Some((name, mb)) if *mb >= 5_500 => (
-            "qwen3:1.7b",
-            "qwen3-vl:4b-instruct",
-            format!("{name} ({} GB): fast small models keep replies under 1.5 s", (mb + 512) / 1024),
-        ),
-        Some((name, mb)) => ("qwen3:1.7b", "qwen3-vl:2b", format!("{name} ({} GB): the smallest models fit best", (mb + 512) / 1024)),
-        None => ("qwen3:1.7b", "qwen3-vl:2b", "No NVIDIA GPU found: small models run best on CPU".into()),
+        Some((n, mb)) if *mb >= 10_000 => ("qwen3:4b", "qwen3-vl:8b", format!("{} · {} GB", short(n), mb / 1024)),
+        Some((n, mb)) if *mb >= 5_500 => ("qwen3:1.7b", "qwen3-vl:4b-instruct", format!("{} · {} GB", short(n), (mb + 512) / 1024)),
+        Some((n, mb)) => ("qwen3:1.7b", "qwen3-vl:2b", format!("{} · {} GB", short(n), (mb + 512) / 1024)),
+        None => ("qwen3:1.7b", "qwen3-vl:2b", "No GPU found, small models run best".into()),
     }
 }
 
@@ -79,12 +81,10 @@ pub struct Wizard {
     saved: Settings,
     conn: Arc<Mutex<Conn>>,
     pulls: Arc<Mutex<HashMap<String, String>>>,
-    whisper_ok: Arc<Mutex<Option<bool>>>,
     gpu: Option<(String, u32)>,
     rec: Option<Rec>,
     error: Option<String>,
-    avatar: egui::TextureHandle,
-    custom_model: String,
+    logo: egui::TextureHandle,
 }
 
 impl Wizard {
@@ -92,18 +92,16 @@ impl Wizard {
         style(ctx);
         let saved = settings::get();
         let w = Self {
-            // LIZI_SETUP_STEP=0..6 opens a given step (handy for screenshots).
-            step: std::env::var("LIZI_SETUP_STEP").ok().and_then(|v| v.parse().ok()).unwrap_or(0).min(STEPS.len() - 1),
+            // LIZI_SETUP_STEP=0..3 opens a given screen (handy for screenshots).
+            step: std::env::var("LIZI_SETUP_STEP").ok().and_then(|v| v.parse().ok()).unwrap_or(0).min(STEPS - 1),
             s: saved.clone(),
             saved,
-            conn: Arc::new(Mutex::new(Conn::Idle)),
+            conn: Arc::new(Mutex::new(Conn::Checking)),
             pulls: Arc::new(Mutex::new(HashMap::new())),
-            whisper_ok: Arc::new(Mutex::new(None)),
             gpu: detect_gpu(),
             rec: None,
             error: None,
-            avatar: crate::icons::face_texture(ctx),
-            custom_model: String::new(),
+            logo: crate::icons::logo_texture(ctx),
         };
         w.test_connection(ctx);
         w
@@ -118,22 +116,6 @@ impl Wizard {
                 Err(e) => Conn::Failed(format!("{e}")),
             };
             *conn.lock().unwrap() = r;
-            ctx.request_repaint();
-        });
-    }
-
-    fn test_whisper(&self, ctx: &egui::Context) {
-        *self.whisper_ok.lock().unwrap() = None;
-        let (url, out, ctx) = (self.s.whisper_url.clone(), self.whisper_ok.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            use std::net::ToSocketAddrs;
-            let (h, p) = config::host_port(&url, 8178);
-            let ok = format!("{h}:{p}")
-                .to_socket_addrs()
-                .ok()
-                .and_then(|mut a| a.next())
-                .map_or(false, |a| std::net::TcpStream::connect_timeout(&a, Duration::from_millis(400)).is_ok());
-            *out.lock().unwrap() = Some(ok);
             ctx.request_repaint();
         });
     }
@@ -169,166 +151,204 @@ impl Wizard {
             }
         }
         if self.s.act_hotkey == self.s.voice_hotkey {
-            self.error = Some("The two shortcuts must be different.".into());
-            self.step = 4;
+            self.error = Some("The two shortcuts must be different".into());
             return;
         }
         for (old, new) in [(self.saved.act_hotkey.clone(), self.s.act_hotkey.clone()), (self.saved.voice_hotkey.clone(), self.s.voice_hotkey.clone())] {
             if old != new && !platform::hotkey_available(&new) {
-                self.error = Some(format!("{new} is already used by another app. Pick another."));
-                self.step = 4;
+                self.error = Some(format!("{new} is taken by another app"));
                 return;
             }
         }
+        // Use the memory model if it's there; otherwise memory falls back to keywords.
+        if !self.models().iter().any(|m| m.starts_with(&self.s.embed_model)) && self.s.engine != "ollama" {
+            self.s.embed_model = String::new();
+        }
+        self.s.code_model = String::new(); // one model in memory = no reload delays
         self.s.onboarded = true;
         match settings::save(&self.s) {
             Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            Err(e) => self.error = Some(format!("Could not save settings: {e}")),
+            Err(e) => self.error = Some(format!("Couldn't save: {e}")),
         }
     }
 
-    // ---------- widgets ----------
+    // ---------- small pieces ----------
 
-    fn steps_bar(&self, ui: &mut Ui) {
+    fn title(ui: &mut Ui, t: &str, sub: &str) {
+        ui.label(RichText::new(t).size(22.0).strong().color(pal().text));
+        ui.add_space(2.0);
+        ui.label(RichText::new(sub).size(14.0).color(pal().muted));
+        ui.add_space(26.0);
+    }
+
+    fn field_label(ui: &mut Ui, t: &str) {
+        ui.label(RichText::new(t).size(12.5).color(pal().muted));
+        ui.add_space(2.0);
+    }
+
+    /// Coloured dot + short text on one line.
+    fn status(ui: &mut Ui, color: Color32, text: &str) -> egui::Response {
         ui.horizontal(|ui| {
-            for (i, name) in STEPS.iter().enumerate() {
-                let (c, t) = if i == self.step {
-                    (pal().primary, pal().text)
-                } else if i < self.step {
-                    (pal().green, pal().muted)
-                } else {
-                    (pal().frost(60), pal().muted)
-                };
-                let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
-                ui.painter().circle_filled(r.center(), 4.5, c);
-                ui.label(RichText::new(*name).size(12.5).color(t));
-                ui.add_space(4.0);
-            }
+            let (r, _) = ui.allocate_exact_size(vec2(8.0, 16.0), Sense::hover());
+            ui.painter().circle_filled(r.center(), 3.5, color);
+            ui.add_space(2.0);
+            ui.label(RichText::new(text).size(13.0).color(pal().muted))
+        })
+        .inner
+    }
+
+    /// "Ctrl+Shift+Space" as key caps; the whole thing is clickable.
+    fn keys(ui: &mut Ui, combo: &str, recording: bool) -> egui::Response {
+        let p = pal();
+        let font = FontId::monospace(12.0);
+        let parts: Vec<String> = if recording { vec!["Press keys…".into()] } else { combo.split('+').map(|s| s.trim().to_string()).collect() };
+        let widths: Vec<f32> = parts.iter().map(|k| ui.painter().layout_no_wrap(k.clone(), font.clone(), p.text).size().x + 14.0).collect();
+        let total = widths.iter().sum::<f32>() + 4.0 * (parts.len() as f32 - 1.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(total, 26.0), Sense::click());
+        let mut x = rect.left();
+        for (k, w) in parts.iter().zip(widths) {
+            let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
+            let (fill, stroke) = if recording {
+                (p.blue.gamma_multiply(0.25), Stroke::new(1.0_f32, p.blue))
+            } else if resp.hovered() {
+                (p.accent, Stroke::new(1.0_f32, p.muted.gamma_multiply(0.6)))
+            } else {
+                (p.secondary, Stroke::new(1.0_f32, p.border))
+            };
+            ui.painter().rect(r, 6.0, fill, stroke);
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, k, font.clone(), p.text);
+            x += w + 4.0;
+        }
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click, then press new keys")
+    }
+
+    fn row(ui: &mut Ui, label: &str, right: impl FnOnce(&mut Ui)) {
+        ui.horizontal(|ui| {
+            ui.set_min_height(34.0);
+            ui.label(RichText::new(label).size(14.5).color(pal().text));
+            ui.with_layout(Layout::right_to_left(Align::Center), right);
         });
     }
 
-    fn model_picker(&mut self, ui: &mut Ui, id: &str, value: &mut String, models: &[String], allow_none: &str, recommended: &str, ctx: &egui::Context) {
-        let shown = if value.is_empty() { allow_none.to_string() } else { value.clone() };
-        ui.horizontal(|ui| {
-            egui::ComboBox::from_id_salt(id).width(300.0).selected_text(shown).show_ui(ui, |ui| {
-                if !allow_none.is_empty() {
-                    ui.selectable_value(value, String::new(), allow_none);
-                }
-                for m in models {
-                    let label = if m == recommended { format!("{m}  (recommended)") } else { m.clone() };
-                    ui.selectable_value(value, m.clone(), label);
-                }
-                if !recommended.is_empty() && !models.iter().any(|m| m == recommended) {
-                    ui.selectable_value(value, recommended.to_string(), format!("{recommended}  (recommended, not downloaded)"));
-                }
-            });
-            // Ollama: one-click download for a model that isn't there yet.
-            let missing = !value.is_empty() && !models.contains(value);
-            if self.s.engine == "ollama" && missing {
+    fn model_combo(&mut self, ui: &mut Ui, id: &str, value: &mut String, models: &[String], none: &str, recommended: &str, ctx: &egui::Context) {
+        let shown = if value.is_empty() { none.to_string() } else { value.clone() };
+        egui::ComboBox::from_id_salt(id).width(ui.available_width()).height(260.0).selected_text(shown).show_ui(ui, |ui| {
+            if !none.is_empty() {
+                ui.selectable_value(value, String::new(), none);
+            }
+            if !recommended.is_empty() && !models.iter().any(|m| m == recommended) {
+                ui.selectable_value(value, recommended.to_string(), format!("{recommended}   recommended"));
+            }
+            for m in models {
+                let l = if m == recommended { format!("{m}   recommended") } else { m.clone() };
+                ui.selectable_value(value, m.clone(), l);
+            }
+        });
+        // A picked model that isn't on the server yet.
+        if !value.is_empty() && !models.contains(value) {
+            ui.add_space(6.0);
+            if self.s.engine == "ollama" {
                 let st = self.pulls.lock().unwrap().get(value.as_str()).cloned();
                 match st.as_deref() {
                     Some("Downloading…") => {
-                        ui.spinner();
-                        ui.label(RichText::new("Downloading…").color(pal().muted));
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Spinner::new().size(12.0));
+                            ui.label(RichText::new(format!("Downloading {value}… this can take a few minutes")).size(13.0).color(pal().muted));
+                        });
                     }
                     Some(s) if s.starts_with("Failed") => {
-                        ui.label(RichText::new(s).color(pal().red).size(12.5));
+                        Self::status(ui, pal().red, "Download failed, check your internet").on_hover_text(s);
                     }
                     _ => {
-                        if crate::kit::button_ex(ui, &format!("Download {value}"), crate::kit::Variant::Secondary, crate::kit::Size::Sm, true).clicked() {
-                            self.pull(value, ctx);
-                        }
+                        ui.horizontal(|ui| {
+                            Self::status(ui, pal().amber, "Not downloaded yet");
+                            ui.add_space(6.0);
+                            if kit::button_ex(ui, "Download", Variant::Secondary, Size::Sm, true).clicked() {
+                                self.pull(value, ctx);
+                            }
+                        });
                     }
                 }
-            } else if missing {
-                ui.label(RichText::new("Not loaded on the server").color(pal().amber).size(12.5));
+            } else {
+                Self::status(ui, pal().amber, &format!("Not loaded in {}", config::engine_name(&self.s.engine)));
             }
-        });
+        }
     }
 
-    // ---------- steps ----------
+    // ---------- screens ----------
 
     fn welcome(&mut self, ui: &mut Ui) {
-        ui.add_space(30.0);
         ui.vertical_centered(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(120.0, 120.0), Sense::hover());
-            ui.painter().image(self.avatar.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            ui.add_space(10.0);
-            ui.label(RichText::new("Hi, I'm Lizi").size(30.0).strong());
-            ui.add_space(4.0);
-            ui.label(RichText::new("I read your screen when you press a shortcut and do the obvious next step:\nfix a terminal error, turn a PDF table into Excel, draft a chat reply, or run a voice task.").color(pal().muted).size(15.0));
-            ui.add_space(16.0);
-            card(ui, |ui| {
-                ui.label(RichText::new("Everything stays on this computer").strong().color(pal().green));
-                ui.label(RichText::new("I use an AI engine running locally (like Ollama). Screenshots stay in memory, nothing goes to the cloud, and nothing runs until you press Tab.").color(pal().muted));
-            });
+            ui.add_space(46.0);
+            let (r, _) = ui.allocate_exact_size(vec2(112.0, 112.0), Sense::hover());
+            ui.painter().image(self.logo.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            ui.add_space(22.0);
+            ui.label(RichText::new("Hi, I'm Lizi").size(28.0).strong().color(pal().text));
             ui.add_space(6.0);
-            ui.label(RichText::new("Setup takes about a minute. You can change everything later in the Dashboard.").color(pal().muted).size(13.0));
+            ui.label(RichText::new("Press a shortcut and I'll help with what's on your screen.").size(14.5).color(pal().muted));
+            ui.label(RichText::new("Everything runs on this computer.").size(14.5).color(pal().muted));
         });
     }
 
     fn engine(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        ui.heading("Which AI engine should I use?");
-        ui.label(RichText::new("Pick the app that runs your local models. Not sure? Choose Ollama (free, ollama.com).").color(pal().muted));
-        ui.add_space(6.0);
+        Self::title(ui, "Where do your models run?", "Not sure? Pick Ollama.");
         let mut changed = false;
-        card(ui, |ui| {
-            for (key, name, default_url) in config::ENGINES {
-                let sel = self.s.engine == *key;
-                let sub = match *key {
-                    "ollama" => "Recommended. Can download models for you.",
-                    "lmstudio" => "In LM Studio: Developer > Start server.",
-                    "llamacpp" => "llama-server -m model.gguf --port 8080",
-                    _ => "vLLM, LocalAI, Jan… anything with /v1/chat/completions.",
+        let items: Vec<(String, &str)> = config::ENGINES
+            .iter()
+            .map(|(k, _, _)| {
+                let short = match *k {
+                    "ollama" => "Ollama",
+                    "lmstudio" => "LM Studio",
+                    "llamacpp" => "llama.cpp",
+                    _ => "Other",
                 };
+                (k.to_string(), short)
+            })
+            .collect();
+        let before = self.s.engine.clone();
+        if kit::tabs(ui, &mut self.s.engine, &items) && before != self.s.engine {
+            if let Some((_, _, url)) = config::ENGINES.iter().find(|(k, _, _)| *k == self.s.engine) {
+                self.s.llm_url = url.to_string();
+            }
+            changed = true;
+        }
+        ui.add_space(22.0);
+        Self::field_label(ui, "Address");
+        let r = ui.add(egui::TextEdit::singleline(&mut self.s.llm_url).desired_width(ui.available_width()).margin(vec2(10.0, 7.0)).font(egui::TextStyle::Monospace));
+        if r.lost_focus() {
+            changed = true;
+        }
+        ui.add_space(10.0);
+        match self.conn.lock().unwrap().clone() {
+            Conn::Checking => {
                 ui.horizontal(|ui| {
-                    if ui.radio(sel, RichText::new(*name).strong()).clicked() && !sel {
-                        self.s.engine = key.to_string();
-                        self.s.llm_url = default_url.to_string();
-                        changed = true;
-                    }
-                    ui.label(RichText::new(sub).color(pal().muted).size(12.5));
+                    ui.add(egui::Spinner::new().size(12.0));
+                    ui.label(RichText::new("Connecting…").size(13.0).color(pal().muted));
                 });
             }
-        });
-        card(ui, |ui| {
-            section(ui, "Server address", "Where the engine is running (host and port).");
-            ui.horizontal(|ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut self.s.llm_url).desired_width(340.0).font(egui::TextStyle::Monospace));
-                if r.lost_focus() {
-                    changed = true;
-                }
-                if crate::dashboard::outline(ui, "Test connection") {
-                    changed = true;
-                }
-            });
-            if let Some(p) = config::url_problem(&self.s.llm_url) {
-                ui.label(RichText::new(p.to_string()).color(pal().amber).size(12.5));
+            Conn::Ok(m) => {
+                Self::status(ui, pal().green, &format!("Connected · {} model{}", m.len(), if m.len() == 1 { "" } else { "s" }));
             }
-            ui.add_space(4.0);
-            match self.conn.lock().unwrap().clone() {
-                Conn::Idle => {}
-                Conn::Checking => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Connecting…");
+            Conn::Failed(e) => {
+                let hint = match self.s.engine.as_str() {
+                    "ollama" => "Ollama isn't running. Get it at ollama.com and open it.",
+                    "lmstudio" => "LM Studio's server is off. Developer → Start server.",
+                    _ => "Nothing is answering at this address.",
+                };
+                ui.horizontal(|ui| {
+                    Self::status(ui, pal().red, hint).on_hover_text(e);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if kit::button_ex(ui, "Retry", Variant::Ghost, Size::Sm, true).clicked() {
+                            changed = true;
+                        }
                     });
-                }
-                Conn::Ok(m) => {
-                    crate::kit::badge(ui, &format!("Connected · {} model{} available", m.len(), if m.len() == 1 { "" } else { "s" }), crate::kit::BadgeVariant::Success);
-                }
-                Conn::Failed(e) => {
-                    crate::kit::badge(ui, "Couldn't connect", crate::kit::BadgeVariant::Destructive);
-                    ui.label(RichText::new(e).color(pal().muted).size(12.5));
-                    let hint = match self.s.engine.as_str() {
-                        "ollama" => "Install Ollama from ollama.com and open it (it runs in the tray), then test again.",
-                        "lmstudio" => "In LM Studio open Developer > Start server, and load a model.",
-                        _ => "Start the server, check the port, then test again.",
-                    };
-                    ui.label(RichText::new(hint).color(pal().muted).size(12.5));
-                }
+                });
             }
-        });
+        }
+        if let Some(p) = config::url_problem(&self.s.llm_url) {
+            ui.add_space(4.0);
+            Self::status(ui, pal().amber, &p.to_string());
+        }
         if changed {
             self.test_connection(ctx);
         }
@@ -337,116 +357,63 @@ impl Wizard {
     fn models_step(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let models = self.models();
         let ollama = self.s.engine == "ollama";
-        let (rec_text, rec_vision, why) = recommend(&self.gpu);
+        let (rec_text, rec_vision, gpu) = recommend(&self.gpu);
         let (rec_text, rec_vision) = if ollama { (rec_text, rec_vision) } else { ("", "") };
-        ui.heading("Choose your models");
-        ui.label(RichText::new(if ollama { why } else { format!("Pick from the models loaded in {}.", config::engine_name(&self.s.engine)) }).color(pal().muted));
-        ui.add_space(6.0);
-        if models.is_empty() && !matches!(*self.conn.lock().unwrap(), Conn::Checking) {
-            card(ui, |ui| {
-                ui.label(RichText::new("No models found on the server yet.").color(pal().amber));
-                ui.label(RichText::new(if ollama { "Pick the recommended ones below and press Download." } else { "Load a model in your engine, then go Back and test the connection, or type its name below." }).color(pal().muted).size(12.5));
-                if !ollama {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut self.custom_model).hint_text("model name").desired_width(260.0));
-                        if crate::dashboard::outline(ui, "Use as text model") && !self.custom_model.trim().is_empty() {
-                            self.s.text_model = self.custom_model.trim().to_string();
-                        }
-                    });
-                }
-            });
-        }
-        // Default picks: keep the current choice if it exists on the server, else recommend.
-        if ollama && self.s.text_model.is_empty() {
+        let sub = if ollama { format!("Picked for your {gpu}.") } else { format!("From what's loaded in {}.", config::engine_name(&self.s.engine)) };
+        let sub = if self.gpu.is_none() && ollama { gpu } else { sub };
+        Self::title(ui, "Pick a model", &sub);
+
+        if ollama && (self.s.text_model.is_empty() || (!models.is_empty() && !models.contains(&self.s.text_model) && models.iter().all(|m| m != rec_text) && self.s.text_model != rec_text)) {
             self.s.text_model = rec_text.into();
         }
         let mut text = self.s.text_model.clone();
         let mut vision = self.s.vision_model.clone();
-        let mut embed = self.s.embed_model.clone();
-        card(ui, |ui| {
-            section(ui, "Main model", "Terminal fixes, chat replies, suggestions and voice tasks. Small = fast.");
-            self.model_picker(ui, "text", &mut text, &models, "", rec_text, ctx);
-        });
-        card(ui, |ui| {
-            section(ui, "Vision model (optional)", "Only used when the screen has little readable text (images, charts).");
-            self.model_picker(ui, "vision", &mut vision, &models, "None", rec_vision, ctx);
-        });
-        card(ui, |ui| {
-            section(ui, "Memory search model (optional)", "A tiny embedding model that helps me remember by meaning, not just keywords.");
-            self.model_picker(ui, "embed", &mut embed, &models, "None (keyword search only)", if ollama { "nomic-embed-text" } else { "" }, ctx);
-        });
+
+        Self::field_label(ui, "Main model");
+        if !ollama && models.is_empty() {
+            ui.add(egui::TextEdit::singleline(&mut text).hint_text("model name").desired_width(ui.available_width()).margin(vec2(10.0, 7.0)));
+        } else {
+            self.model_combo(ui, "text", &mut text, &models, "", rec_text, ctx);
+        }
+        ui.add_space(22.0);
+        Self::field_label(ui, "For images (optional)");
+        self.model_combo(ui, "vision", &mut vision, &models, "None", rec_vision, ctx);
+
         self.s.text_model = text;
         self.s.vision_model = vision;
-        self.s.embed_model = embed;
-        self.s.code_model = String::new(); // one model in memory = no reload delays
     }
 
-    fn voice(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        ui.heading("Voice");
-        ui.label(RichText::new("Talk to me with a shortcut. Speech is turned into text locally by whisper.cpp; audio is never saved.").color(pal().muted));
-        ui.add_space(6.0);
-        card(ui, |ui| {
-            switch_row(ui, &mut self.s.voice_enabled, "Use voice", "Ask or command: \"reply saying I'm late\", \"open YouTube and play lofi\"");
+    fn ready(&mut self, ui: &mut Ui) {
+        Self::title(ui, "You're all set", "I'll sit at the top of your screen. Press a shortcut anytime.");
+        let act = self.s.act_hotkey.clone();
+        let voice = self.s.voice_hotkey.clone();
+        let rec = self.rec;
+        let mut clicked: Option<Rec> = None;
+        Self::row(ui, "Read my screen", |ui| {
+            if Self::keys(ui, &act, rec == Some(Rec::Act)).clicked() {
+                clicked = Some(Rec::Act);
+            }
         });
-        if self.s.voice_enabled {
-            card(ui, |ui| {
-                section(ui, "Speech server address", "Run setup.bat once to download whisper.cpp; I start the server myself when it's local.");
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.s.whisper_url).desired_width(300.0).font(egui::TextStyle::Monospace));
-                    if crate::dashboard::outline(ui, "Check") {
-                        self.test_whisper(ctx);
-                    }
-                });
-                if let Some(p) = config::url_problem(&self.s.whisper_url) {
-                    ui.label(RichText::new(p.to_string()).color(pal().amber).size(12.5));
+        Self::row(ui, "Talk to me", |ui| {
+            let on = self.s.voice_enabled;
+            kit::switch(ui, &mut self.s.voice_enabled);
+            if on {
+                ui.add_space(10.0);
+                if Self::keys(ui, &voice, rec == Some(Rec::Voice)).clicked() {
+                    clicked = Some(Rec::Voice);
                 }
-                match *self.whisper_ok.lock().unwrap() {
-                    Some(true) => {
-                        crate::kit::badge(ui, "Speech server is running", crate::kit::BadgeVariant::Success);
-                    }
-                    Some(false) => {
-                        let has_folder = config::whisper_dir().is_some();
-                        ui.label(RichText::new(if has_folder {
-                            "Not running right now. That's fine: I'll start it when Lizi starts."
-                        } else {
-                            "Not found. Run setup.bat to download whisper.cpp, or start your own server at this address."
-                        }).color(if has_folder { pal().muted } else { pal().amber }).size(12.5));
-                    }
-                    None => {}
-                }
-            });
-            card(ui, |ui| {
-                section(ui, "Language", "Auto handles English, Hindi and Hinglish.");
-                ui.horizontal(|ui| {
-                    for (k, n) in [("auto", "Auto-detect"), ("en", "English"), ("hi", "Hindi")] {
-                        ui.radio_value(&mut self.s.whisper_lang, k.to_string(), n);
-                    }
-                });
-            });
+            }
+        });
+        Self::row(ui, "Approve / cancel", |ui| {
+            Self::keys(ui, "Esc", false);
+            ui.add_space(4.0);
+            Self::keys(ui, "Tab", false);
+        });
+        if let Some(c) = clicked {
+            self.rec = if self.rec == Some(c) { None } else { Some(c) };
         }
-    }
-
-    fn shortcut_row(&mut self, ui: &mut Ui, which: Rec, title: &str, sub: &str) {
-        let rec = self.rec == Some(which);
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new(title).strong());
-                ui.label(RichText::new(sub).color(pal().muted).size(12.5));
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if crate::dashboard::outline(ui, if rec { "Cancel" } else { "Change" }) {
-                    self.rec = if rec { None } else { Some(which) };
-                }
-                let v = match which {
-                    Rec::Act => self.s.act_hotkey.clone(),
-                    Rec::Voice => self.s.voice_hotkey.clone(),
-                };
-                let (t, fill) = if rec { ("Press the new keys…".to_string(), pal().blue.linear_multiply(0.35)) } else { (v, pal().field) };
-                egui::Frame::none().fill(fill).rounding(Rounding::same(10.0)).inner_margin(vec2(14.0, 7.0)).show(ui, |ui| {
-                    ui.label(RichText::new(t).monospace().strong());
-                });
-            });
-        });
+        ui.add_space(14.0);
+        ui.label(RichText::new("Voice, memory and the rest are in the Dashboard (tray icon).").size(12.5).color(pal().muted));
     }
 
     fn capture_keys(&mut self, ctx: &egui::Context) {
@@ -473,7 +440,7 @@ impl Wizard {
             parts.push("Shift");
         }
         if parts.is_empty() {
-            self.error = Some("Use at least one of Ctrl / Alt / Shift.".into());
+            self.error = Some("Hold Ctrl, Alt or Shift too".into());
             return;
         }
         if let Some(n) = hotkey::normalize(&format!("{}+{}", parts.join("+"), key.name())) {
@@ -486,68 +453,17 @@ impl Wizard {
         }
     }
 
-    fn shortcuts(&mut self, ui: &mut Ui) {
-        ui.heading("Shortcuts");
-        ui.label(RichText::new("Click Change, then press the keys you want (Esc to cancel).").color(pal().muted));
-        ui.add_space(6.0);
-        card(ui, |ui| {
-            self.shortcut_row(ui, Rec::Act, "Read my screen", "Looks at the active window and suggests the next step");
-            if self.s.voice_enabled {
-                ui.separator();
-                self.shortcut_row(ui, Rec::Voice, "Voice", "Start talking; I stop when you stop");
-            }
-        });
-        card(ui, |ui| {
-            section(ui, "In the card", "");
-            ui.horizontal(|ui| {
-                crate::kit::kbd(ui, "Tab");
-                ui.label(RichText::new("approve").color(pal().muted));
-                ui.add_space(12.0);
-                crate::kit::kbd(ui, "Esc");
-                ui.label(RichText::new("or click outside to cancel").color(pal().muted));
-            });
-        });
-    }
-
-    fn preferences(&mut self, ui: &mut Ui) {
-        ui.heading("A few preferences");
-        ui.add_space(6.0);
-        card(ui, |ui| {
-            switch_row(ui, &mut self.s.memory_enabled, "Memory", "Remember what I see and what you approve, so answers fit your context (stored only here)");
-            ui.separator();
-            switch_row(ui, &mut self.s.tasks_enabled, "Tasks", "Let voice commands do things: open apps, files, volume, timers (always shown first)");
-            ui.separator();
-            switch_row(ui, &mut self.s.explain_replies, "Explain before replying", "More accurate chat replies, about 0.2 s slower");
-        });
-        card(ui, |ui| {
-            section(ui, "Look", "");
-            let items = [("dark".to_string(), "Night"), ("light".to_string(), "Day")];
-            crate::kit::tabs(ui, &mut self.s.theme, &items);
-        });
-    }
-
-    fn done(&mut self, ui: &mut Ui) {
-        ui.heading("All set!");
-        ui.label(RichText::new("Here's your setup. Press Start and I'll wait in the tray (the cat under ^).").color(pal().muted));
-        ui.add_space(6.0);
-        let connected = matches!(*self.conn.lock().unwrap(), Conn::Ok(_));
-        card(ui, |ui| {
-            egui::Grid::new("summary").num_columns(2).spacing(vec2(24.0, 8.0)).show(ui, |ui| {
-                let mut row = |k: &str, v: String| {
-                    ui.label(RichText::new(k).color(pal().muted));
-                    ui.label(v);
-                    ui.end_row();
-                };
-                row("AI engine", format!("{} · {}{}", config::engine_name(&self.s.engine), self.s.llm_url, if connected { "" } else { "  (not connected yet)" }));
-                row("Main model", self.s.text_model.clone());
-                row("Vision model", if self.s.vision_model.is_empty() { "None".into() } else { self.s.vision_model.clone() });
-                row("Memory", if self.s.memory_enabled { format!("On · {}", if self.s.embed_model.is_empty() { "keyword search" } else { &self.s.embed_model }) } else { "Off".into() });
-                row("Voice", if self.s.voice_enabled { format!("On · {} · {}", self.s.voice_hotkey, self.s.whisper_url) } else { "Off".into() });
-                row("Read screen", self.s.act_hotkey.clone());
-                row("Tasks", if self.s.tasks_enabled { "On".into() } else { "Off".into() });
-            });
-        });
-        ui.label(RichText::new(format!("Try it: open any app and press {}.", self.s.act_hotkey)).color(pal().green));
+    /// Progress: four small dots, the current one a short pill.
+    fn dots(&self, ui: &mut Ui) {
+        let (rect, _) = ui.allocate_exact_size(vec2(64.0, 20.0), Sense::hover());
+        let mut x = rect.left();
+        for i in 0..STEPS {
+            let w = if i == self.step { 18.0 } else { 6.0 };
+            let r = Rect::from_min_size(pos2(x, rect.center().y - 3.0), vec2(w, 6.0));
+            let c = if i <= self.step { pal().text } else { pal().muted.gamma_multiply(0.45) };
+            ui.painter().rect_filled(r, 3.0, c);
+            x += w + 6.0;
+        }
     }
 }
 
@@ -558,62 +474,52 @@ impl eframe::App for Wizard {
         if busy {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
+        // Enter = next (not while typing a shortcut).
+        let enter = self.rec.is_none() && ctx.input(|i| i.key_pressed(Key::Enter));
 
         egui::TopBottomPanel::bottom("nav")
-            .frame(egui::Frame::none().fill(pal().bg).stroke(egui::Stroke::new(1.0_f32, pal().border)).inner_margin(vec2(24.0, 12.0)))
+            .frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin { left: PAD, right: PAD, top: 8.0, bottom: 26.0 }))
+            .show_separator_line(false)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if let Some(e) = &self.error {
-                        ui.label(RichText::new(e).color(pal().red));
+                        ui.label(RichText::new(e).size(13.0).color(pal().red));
+                    } else {
+                        self.dots(ui);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let last = self.step == STEPS.len() - 1;
+                        let last = self.step == STEPS - 1;
                         let label = match self.step {
                             0 => "Get started",
-                            s if s == STEPS.len() - 1 => "Start Lizi",
-                            _ => "Next",
+                            s if s == STEPS - 1 => "Start Lizi",
+                            _ => "Continue",
                         };
                         let can_next = self.step != 2 || !self.s.text_model.trim().is_empty();
-                        ui.add_enabled_ui(can_next, |ui| {
-                            if primary(ui, label) {
-                                if last {
-                                    self.finish(ctx);
-                                } else {
-                                    self.step += 1;
-                                    self.rec = None;
-                                    if self.step == 3 && self.s.voice_enabled {
-                                        self.test_whisper(ctx);
-                                    }
-                                }
+                        if kit::button_ex(ui, label, Variant::Default, Size::Lg, can_next).clicked() || (enter && can_next) {
+                            self.error = None;
+                            if last {
+                                self.finish(ctx);
+                            } else {
+                                self.step += 1;
+                                self.rec = None;
                             }
-                        });
-                        if self.step > 0 && crate::dashboard::outline(ui, "Back") {
+                        }
+                        if self.step > 0 && kit::button_ex(ui, "Back", Variant::Ghost, Size::Lg, true).clicked() {
                             self.step -= 1;
                             self.rec = None;
-                        }
-                        if self.step == 1 || self.step == 2 {
-                            ui.label(RichText::new("You can change this later in the Dashboard").color(pal().muted).size(12.0));
+                            self.error = None;
                         }
                     });
                 });
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(pal().bg).inner_margin(vec2(28.0, 20.0)))
-            .show(ctx, |ui| {
-                if self.step > 0 {
-                    self.steps_bar(ui);
-                    ui.add_space(10.0);
-                }
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.step {
-                    0 => self.welcome(ui),
-                    1 => self.engine(ui, ctx),
-                    2 => self.models_step(ui, ctx),
-                    3 => self.voice(ui, ctx),
-                    4 => self.shortcuts(ui),
-                    5 => self.preferences(ui),
-                    _ => self.done(ui),
-                });
+            .frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin { left: PAD, right: PAD, top: 40.0, bottom: 0.0 }))
+            .show(ctx, |ui| match self.step {
+                0 => self.welcome(ui),
+                1 => self.engine(ui, ctx),
+                2 => self.models_step(ui, ctx),
+                _ => self.ready(ui),
             });
     }
 }

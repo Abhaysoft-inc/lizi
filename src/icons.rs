@@ -33,6 +33,13 @@ pub fn face_rgba(size: u32) -> Vec<u8> {
     decode(FACE, size).0
 }
 
+/// Full logo as an egui texture (setup wizard).
+pub fn logo_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let (rgba, w, h) = decode(FULL, 256);
+    let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+    ctx.load_texture("lizi-logo", img, egui::TextureOptions::LINEAR)
+}
+
 /// Face as an egui texture (island + Dashboard avatar).
 pub fn face_texture(ctx: &egui::Context) -> egui::TextureHandle {
     let (rgba, w, h) = decode(FACE, 128);

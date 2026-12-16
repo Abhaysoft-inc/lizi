@@ -64,22 +64,21 @@ Built in Rust for the Kaya hackathon (PS4: *A private AI helper that sees your s
 You need **Rust** (with Visual Studio Build Tools → "Desktop development with C++") and **[Ollama](https://ollama.com)**.
 
 1. Double-click **`setup.bat`** once. It pulls the models, downloads whisper.cpp and the speech model into `whisper\`, and builds the app.
-2. Double-click **`run.bat`**. The first time, the **setup wizard** opens (see below). After that Lizi starts in the tray (the little black island with two eyes, under **^**).
+2. Double-click **`run.bat`**. The first time, the **setup wizard** opens (see below). After that Lizi starts in the tray (the cat icon, under **^**).
 3. Wait about 10 s for the models to load, then press **Ctrl+Shift+Space** in any app.
 
 ### Setup wizard
 
-On first launch Lizi asks everything it needs:
+On first launch Lizi shows four short screens:
 
-| Step | What you choose |
-|---|---|
-| AI engine | **Ollama**, **LM Studio**, **llama.cpp server**, or any **OpenAI-compatible** server, plus its address (host:port), with a *Test connection* button |
-| Models | It detects your GPU and recommends models. Pick the main model, an optional vision model and an optional memory-search model from what's on the server; for Ollama, missing models download in one click |
-| Voice | On/off, the whisper.cpp server address, language |
-| Shortcuts | Press the keys you want |
-| Preferences | Memory, Tasks, Explain before replying, theme (Night or Day) |
+1. **Welcome**
+2. **Engine**: Ollama, LM Studio, llama.cpp or any OpenAI-compatible server, plus its address. It checks the connection by itself.
+3. **Model**: it detects your GPU and picks a fast model; missing Ollama models download in one click. A model for images is optional.
+4. **Ready**: your shortcuts (click one to change it) and a voice on/off switch.
 
-Everything can be changed later in the Dashboard (Models, Voice, Shortcuts, Appearance). **Run setup again** is on the Overview page.
+Then Lizi appears at the top-centre of the screen as the island and waits in the tray.
+
+Voice, memory, theme and everything else keep sensible defaults and can be changed in the Dashboard. **Run setup again** is on the Overview page.
 
 Addresses must be plain `http://`. Lizi has no TLS on purpose, so it can't reach cloud APIs. If you point it at another machine on your network, the wizard warns you that screen text would go there.
 
