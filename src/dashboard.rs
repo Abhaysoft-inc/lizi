@@ -219,13 +219,6 @@ fn slider(ui: &mut Ui, s: egui::Slider) -> egui::Response {
 }
 
 fn status_pill(ui: &mut Ui, label: &str, state: Option<bool>, detail: &str) {
-    use crate::kit::BadgeVariant as B;
-    let (t, v) = match state {
-        Some(true) => ("Running", B::Success),
-        Some(false) => ("Not running", B::Destructive),
-        None => ("Checking…", B::Secondary),
-    };
-    let _ = (t, v);
     ui.add_space(18.0);
     dot_label(ui, state, label);
     ui.add_space(-4.0);

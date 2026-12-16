@@ -148,12 +148,8 @@ pub fn kbd(ui: &mut Ui, key: &str) -> Response {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum BadgeVariant {
-    Default,
-    Secondary,
-    Outline,
     Success,
     Warning,
-    Destructive,
 }
 
 /// Input (Rust/UI `Input`): `h-9 rounded-md border border-input px-3 text-sm`, with a
@@ -225,12 +221,8 @@ pub fn key_combo(ui: &mut Ui, combo: &str, recording: bool) -> Response {
 pub fn badge(ui: &mut Ui, text: &str, variant: BadgeVariant) -> Response {
     let p = pal();
     let (fill, fg, stroke) = match variant {
-        BadgeVariant::Default => (p.primary, p.on_primary, Stroke::NONE),
-        BadgeVariant::Secondary => (p.secondary, p.text, Stroke::NONE),
-        BadgeVariant::Outline => (Color32::TRANSPARENT, p.text, Stroke::new(1.0_f32, p.border)),
         BadgeVariant::Success => (p.green.gamma_multiply(0.18), p.green, Stroke::new(1.0_f32, p.green.gamma_multiply(0.35))),
         BadgeVariant::Warning => (p.amber.gamma_multiply(0.18), p.amber, Stroke::new(1.0_f32, p.amber.gamma_multiply(0.35))),
-        BadgeVariant::Destructive => (p.red.gamma_multiply(0.18), p.red, Stroke::new(1.0_f32, p.red.gamma_multiply(0.35))),
     };
     let g = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(12.0), fg);
     let (rect, resp) = ui.allocate_exact_size(g.size() + vec2(16.0, 6.0), Sense::hover());
