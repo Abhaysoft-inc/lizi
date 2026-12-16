@@ -42,7 +42,7 @@ Built in Rust for the Kaya hackathon (PS4: *A private AI helper that sees your s
 - *"awaaz 30 kar do"*
 - *"remind me in 10 minutes to call mom"*
 
-**Memory:** Lizi remembers short notes of what it saw, plus the replies, fixes and tasks you approved, so answers fit your context. It uses keyword search (SQLite FTS5) and meaning search (local embeddings), and recall takes about 20–40 ms. It's stored only on your laptop.
+**Memory:** Lizi remembers what it saw and what you approved, so answers fit your context. When you approve a reply, a background step pulls out the lasting **facts** ("demo is Friday 6 pm in Lab 3") instead of keeping your old wording, like [Mem0](https://arxiv.org/abs/2504.19413). Chat replies only ever see facts: a model shown its earlier reply to the same person tends to copy it. A memory is used only if it's close in meaning to the *current* message (a relevance gate, as in [CRAG](https://arxiv.org/abs/2401.15884)), because even one irrelevant line can throw a model off ([Shi et al.](https://arxiv.org/abs/2302.00093)). Old snapshots of the window on screen are never recalled, and a restated fact replaces the old one. Search is keyword (SQLite FTS5) plus meaning (local embeddings), about 20–40 ms. It's stored only on your laptop.
 
 **Dashboard:** right-click the tray icon → **Dashboard & settings…**
 - Status, your typical reply time and a chart of recent runs

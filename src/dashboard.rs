@@ -451,7 +451,7 @@ impl Dashboard {
             if r.changed() {
                 self.mem_loaded = None;
             }
-            let items = [("", "All"), ("reply", "Replies"), ("chat", "Chats"), ("screen", "Screens"), ("fix", "Fixes"), ("task", "Tasks")]
+            let items = [("", "All"), ("fact", "Facts"), ("reply", "Replies"), ("chat", "Chats"), ("screen", "Screens"), ("fix", "Fixes"), ("task", "Tasks")]
                 .map(|(k, n)| (k.to_string(), n));
             if crate::kit::tabs(ui, &mut self.mem_kind, &items) {
                 self.mem_loaded = None;
@@ -470,6 +470,7 @@ impl Dashboard {
             mem_row(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (c, name) = match it.kind.as_str() {
+                        "fact" => (pal().blue, "Fact"),
                         "reply" => (pal().green, "Reply"),
                         "chat" => (pal().blue, "Chat"),
                         "fix" => (pal().amber, "Fix"),

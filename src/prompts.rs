@@ -74,6 +74,12 @@ Reply ONLY with JSON:
  "reply": "<complete email reply body, max 90 words>"}
 If a "User asked:" line is given, follow that instruction."#;
 
+/// Background fact extraction for memory (Mem0-style): lasting facts only.
+pub const FACTS: &str = r#"From this chat exchange, extract lasting facts worth remembering later:
+plans, dates, times, places, names, decisions, preferences, promises, who is doing what.
+Each fact is one short standalone sentence that names who it is about. Skip greetings, small talk and anything only true right now.
+Reply ONLY with JSON: {"facts": ["...", "..."]} (at most 3; [] if nothing lasting)."#;
+
 pub const AGENT: &str = r#"You turn the user's spoken request into a short plan of tool steps on their Windows PC.
 Use ONLY these tools (max 6 steps). Each step is an object with "tool" plus its fields:
 - open_app {name}            e.g. chrome, edge, notepad, vs code, excel, whatsapp, telegram, spotify, settings, calculator, snipping tool

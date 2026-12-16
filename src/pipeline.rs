@@ -218,13 +218,18 @@ fn analyze(
     };
     let query = match (task, request, &latest) {
         (_, Some(r), _) => format!("{r} {}", cap.title),
-        (Task::Reply, _, Some(l)) => format!("{l} {}", cap.title),
+        (Task::Reply, _, Some(l)) => l.clone(), // relevance to the new message, not the chat name
         (Task::TerminalFix, _, _) => last_lines(&text, 6),
         (Task::FormFill, _, _) => format!("form profile {}", cap.title),
         (Task::Table | Task::Extract, _, _) => String::new(), // no memory needed
         _ => text.chars().take(400).collect(),
     };
-    let rec = memory::recall(&query, &cap.title, 4);
+    let kinds = match task {
+        Task::Reply => memory::kind::FOR_REPLY,
+        Task::TerminalFix => memory::kind::FOR_TERMINAL,
+        _ => memory::kind::FOR_OTHER,
+    };
+    let rec = memory::recall(&query, &cap.title, 4, kinds);
     let mem_block = rec.prompt_block();
     let ctx = tasks::Ctx { request, memory: mem_block.as_deref() };
 

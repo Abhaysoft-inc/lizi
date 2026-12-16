@@ -3,6 +3,15 @@
 //! Retrieval = keyword search (FTS5/BM25) + meaning search (local Ollama
 //! embeddings, brute-force cosine), fused with reciprocal-rank fusion.
 //! Writes happen on a background thread so they never slow down a reply.
+//!
+//! Design, after Mem0 (Chhikara et al. 2025), CRAG (Yan et al. 2024) and
+//! "LLMs can be easily distracted by irrelevant context" (Shi et al. 2023):
+//! - Approved replies are distilled into short FACTS in the background; the reply
+//!   prompt only ever sees facts, never earlier replies (models copy those).
+//! - A memory is used only if its meaning is close to the *current* message
+//!   (relevance gate); being from the same chat is not evidence of relevance.
+//! - Old snapshots of the window on screen are never recalled: the screen is newer.
+//! - A new fact that restates an old one replaces it (newest wins).
 
 use crate::settings;
 use anyhow::Result;
@@ -15,8 +24,10 @@ use std::sync::{Mutex, OnceLock};
 
 pub const MAX_ITEMS: i64 = 5000;
 const MAX_TEXT: usize = 700;
-/// Embedding-only hits need at least this cosine similarity.
-const MIN_COSINE: f32 = 0.5;
+/// A memory must be at least this close in meaning to the current message.
+const MIN_COSINE: f32 = 0.55;
+/// A new fact this close to an old one replaces it.
+const SAME_FACT_COSINE: f32 = 0.9;
 
 /// Kinds of memory.
 pub mod kind {
@@ -30,6 +41,14 @@ pub mod kind {
     pub const FIX: &str = "fix";
     /// A task you approved: request → steps.
     pub const TASK: &str = "task";
+    /// A short lasting fact distilled from an approved exchange (plans, names, dates…).
+    pub const FACT: &str = "fact";
+
+    /// What each task may see. Replies see facts only: showing a model its own earlier
+    /// reply to the same person makes it copy that reply.
+    pub const FOR_REPLY: &[&str] = &[FACT];
+    pub const FOR_TERMINAL: &[&str] = &[FIX, FACT];
+    pub const FOR_OTHER: &[&str] = &[FACT, TASK, FIX, SCREEN, CHAT];
 }
 
 pub fn path() -> PathBuf {
@@ -184,6 +203,21 @@ pub fn remember(kind: &'static str, app: &str, title: &str, text: &str, unique_p
         let Some(st) = store() else { return };
         let mut s = st.lock().unwrap();
         let hash = hash_of(&[kind, &title, &text]);
+        if kind == kind::FACT {
+            if let Some(e) = &emb {
+                // Same fact said again (maybe updated): drop the old copy, keep the new one.
+                let fact_ids: Vec<i64> = s
+                    .conn
+                    .prepare("SELECT id FROM mem WHERE kind=?1")
+                    .and_then(|mut q| q.query_map(params![kind::FACT], |r| r.get(0))?.collect())
+                    .unwrap_or_default();
+                let stale = restated_facts(&fact_ids, &s.vectors, e);
+                for id in stale {
+                    let _ = s.conn.execute("DELETE FROM mem WHERE id=?1", params![id]);
+                    s.vectors.remove(&id);
+                }
+            }
+        }
         if unique_per_title {
             let ids: Vec<i64> = s
                 .conn
@@ -212,6 +246,44 @@ pub fn remember(kind: &'static str, app: &str, title: &str, text: &str, unique_p
     });
 }
 
+/// Old facts that a new fact (embedding `e`) restates: they get replaced.
+fn restated_facts(fact_ids: &[i64], vectors: &HashMap<i64, Vec<f32>>, e: &[f32]) -> Vec<i64> {
+    fact_ids.iter().copied().filter(|id| vectors.get(id).is_some_and(|v| dot(v, e) >= SAME_FACT_COSINE)).collect()
+}
+
+/// Mem0-style extraction: after you approve a reply, ask the local model (in the
+/// background, never on the reply path) for the lasting facts in that exchange and
+/// store each one as a FACT. Small talk yields nothing.
+pub fn learn_facts(app: &str, title: &str, exchange: &str) {
+    if !enabled() || is_sensitive(app, title) {
+        return;
+    }
+    let (app, title, exchange) = (app.to_string(), title.to_string(), redact(exchange));
+    std::thread::spawn(move || {
+        let llm = crate::llm::Llm::new();
+        let user = format!("Chat: {title}\n{exchange}");
+        let Ok(v) = llm.chat_json(&crate::config::text_model(), crate::prompts::FACTS, &user, None, 120) else { return };
+        for f in parse_facts(&v) {
+            remember(kind::FACT, &app, &title, &f, false);
+        }
+    });
+}
+
+/// `{"facts": ["…", …]}` → at most 3 short, non-empty facts.
+pub fn parse_facts(v: &serde_json::Value) -> Vec<String> {
+    v["facts"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|f| f.as_str())
+                .map(|f| f.trim().to_string())
+                .filter(|f| f.split_whitespace().count() >= 3 && f.chars().count() <= 200)
+                .take(3)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 // ---------- read ----------
 
 #[derive(Clone, Debug)]
@@ -225,7 +297,7 @@ impl Recall {
     pub fn prompt_block(&self) -> Option<String> {
         (!self.items.is_empty()).then(|| {
             format!(
-                "Older background from memory (may be out of date; the current screen always wins, never repeat it as-is):\n{}",
+                "Background facts from memory. Use them only if they matter for the CURRENT message; they may be out of date; never copy their wording:\n{}",
                 self.items.iter().map(|i| format!("- {i}")).collect::<Vec<_>>().join("\n")
             )
         })
@@ -245,8 +317,9 @@ pub fn fts_query(q: &str) -> Option<String> {
     (!words.is_empty()).then(|| words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" OR "))
 }
 
-/// Top `k` memories relevant to `query` (from the same window title ranked higher).
-pub fn recall(query: &str, title: &str, k: usize) -> Recall {
+/// Top `k` memories of the given `kinds` relevant to `query`. `title` is the window
+/// on screen now: its own old snapshots are skipped (the live screen is newer).
+pub fn recall(query: &str, title: &str, k: usize, kinds: &[&str]) -> Recall {
     let t0 = std::time::Instant::now();
     let empty = |t0: std::time::Instant| Recall { items: vec![], ms: t0.elapsed().as_secs_f64() * 1000.0 };
     if !enabled() || query.trim().is_empty() {
@@ -282,9 +355,15 @@ pub fn recall(query: &str, title: &str, k: usize) -> Recall {
         *score.entry(*id).or_default() += 1.0 / (60.0 + rank as f32);
     }
     for (rank, (id, cos)) in sem.iter().enumerate() {
-        if *cos >= MIN_COSINE || kw.contains(id) {
+        if *cos >= MIN_COSINE {
             *score.entry(*id).or_default() += 1.0 / (60.0 + rank as f32);
         }
+    }
+    // Relevance gate: with meaning search available, a keyword hit alone is not enough
+    // (it matches names and common words); the memory must also be close in meaning.
+    if qv.is_some() {
+        let close: std::collections::HashSet<i64> = sem.iter().filter(|(_, c)| *c >= MIN_COSINE).map(|(id, _)| *id).collect();
+        score.retain(|id, _| close.contains(id) || !s.vectors.contains_key(id));
     }
     let mut ranked: Vec<(i64, f32)> = score.into_iter().collect();
     ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
@@ -298,17 +377,17 @@ pub fn recall(query: &str, title: &str, k: usize) -> Recall {
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)),
         );
         let Ok((kind, t, text, ts)) = row else { continue };
+        if !kinds.contains(&kind.as_str()) {
+            continue;
+        }
         // Old snapshots of the window that is on screen right now only mislead: the
         // live screen is newer, and a small model would repeat the stale content.
         if t == title && (kind == kind::SCREEN || kind == kind::CHAT) {
             continue;
         }
         let mut sc = sc;
-        if t == title {
-            sc *= 1.5; // same chat / window
-        }
-        if kind == kind::REPLY || kind == kind::FIX {
-            sc *= 1.3; // things you approved
+        if kind == kind::FACT || kind == kind::FIX {
+            sc *= 1.3; // distilled / approved knowledge
         }
         let age_days = ((now - ts).max(0) as f32) / 86_400.0;
         sc *= 1.0 + 0.5 * (-age_days / 7.0).exp(); // recent first
@@ -427,19 +506,45 @@ mod e2e {
         remember(kind::SCREEN, "whatsapp.root.exe", "hakathon",
             "Reply | demo talk | seen: old demo messages from this morning", false);
         std::thread::sleep(std::time::Duration::from_millis(1500));
-        let r = recall("bhai demo kab hai", "hakathon", 3);
+        let r = recall("bhai demo kab hai", "hakathon", 3, &[kind::REPLY, kind::SCREEN, kind::FACT]);
         assert!(!r.items.is_empty(), "nothing recalled");
         assert!(r.items[0].contains("Lab 3"), "{:?}", r.items);
         assert!(!r.items.iter().any(|i| i.contains("paneer")));
         assert!(!r.items.iter().any(|i| i.contains("old demo messages")), "stale same-window snapshot recalled");
         assert!(!r.items.iter().any(|i| i.contains("OTP")), "sensitive window stored");
         assert!(r.ms < 600.0);
+        // A reply never sees earlier replies (models copy them), only facts.
+        remember(kind::FACT, "whatsapp.root.exe", "hakathon", "The demo is in Lab 3 at 6 pm on Friday", false);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let rr = recall("bhai demo kab hai", "hakathon", 4, kind::FOR_REPLY);
+        assert!(rr.items.iter().all(|i| i.starts_with("[fact")), "reply saw non-facts: {:?}", rr.items);
+        assert!(rr.items.iter().any(|i| i.contains("Friday")), "{:?}", rr.items);
         println!("recall {:.1} ms -> {:?}", r.ms, r.items);
         let all = list("", None, 50);
-        assert_eq!(all.len(), 3); // the OTP window was never stored
+        assert_eq!(all.len(), 4); // the OTP window was never stored
         assert_eq!(list("Lab 3", Some(kind::REPLY), 10).len(), 1);
         delete(all[0].id).unwrap();
-        assert_eq!(count(), 2);
+        assert_eq!(count(), 3);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod facts {
+    use super::*;
+
+    #[test]
+    fn parse_and_restate() {
+        let v = serde_json::json!({"facts": ["Ishaan is building the website", "ok", "  Demo moved to 7 pm in Lab 3  ", "a", "b c d", "e f g"]});
+        assert_eq!(parse_facts(&v), vec!["Ishaan is building the website", "Demo moved to 7 pm in Lab 3", "b c d"]);
+        assert!(parse_facts(&serde_json::json!({"facts": []})).is_empty());
+        assert!(parse_facts(&serde_json::json!({"nope": 1})).is_empty());
+
+        // Old fact restated (near-identical meaning) → replaced; unrelated fact kept.
+        let mut vecs = HashMap::new();
+        vecs.insert(1, normalize(vec![1.0, 0.0, 0.0]));
+        vecs.insert(2, normalize(vec![0.0, 1.0, 0.0]));
+        let new = normalize(vec![0.98, 0.05, 0.0]);
+        assert_eq!(restated_facts(&[1, 2], &vecs, &new), vec![1]);
     }
 }
