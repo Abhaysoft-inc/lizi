@@ -225,7 +225,7 @@ impl Recall {
     pub fn prompt_block(&self) -> Option<String> {
         (!self.items.is_empty()).then(|| {
             format!(
-                "Things you remember from earlier (use only if relevant):\n{}",
+                "Older background from memory (may be out of date; the current screen always wins, never repeat it as-is):\n{}",
                 self.items.iter().map(|i| format!("- {i}")).collect::<Vec<_>>().join("\n")
             )
         })
@@ -298,6 +298,11 @@ pub fn recall(query: &str, title: &str, k: usize) -> Recall {
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?)),
         );
         let Ok((kind, t, text, ts)) = row else { continue };
+        // Old snapshots of the window that is on screen right now only mislead: the
+        // live screen is newer, and a small model would repeat the stale content.
+        if t == title && (kind == kind::SCREEN || kind == kind::CHAT) {
+            continue;
+        }
         let mut sc = sc;
         if t == title {
             sc *= 1.5; // same chat / window
@@ -418,19 +423,23 @@ mod e2e {
         remember(kind::SCREEN, "chrome.exe", "Recipes",
             "Suggestion | paneer butter masala recipe | seen: ingredients list", false);
         remember(kind::REPLY, "whatsapp.root.exe", "Bank OTP", "They said: share OTP 123456 | I replied: no", false);
+        // An old look at the same window: must not come back (the live screen is newer).
+        remember(kind::SCREEN, "whatsapp.root.exe", "hakathon",
+            "Reply | demo talk | seen: old demo messages from this morning", false);
         std::thread::sleep(std::time::Duration::from_millis(1500));
         let r = recall("bhai demo kab hai", "hakathon", 3);
         assert!(!r.items.is_empty(), "nothing recalled");
         assert!(r.items[0].contains("Lab 3"), "{:?}", r.items);
         assert!(!r.items.iter().any(|i| i.contains("paneer")));
+        assert!(!r.items.iter().any(|i| i.contains("old demo messages")), "stale same-window snapshot recalled");
         assert!(!r.items.iter().any(|i| i.contains("OTP")), "sensitive window stored");
         assert!(r.ms < 600.0);
         println!("recall {:.1} ms -> {:?}", r.ms, r.items);
         let all = list("", None, 50);
-        assert_eq!(all.len(), 2); // the OTP window was never stored
+        assert_eq!(all.len(), 3); // the OTP window was never stored
         assert_eq!(list("Lab 3", Some(kind::REPLY), 10).len(), 1);
         delete(all[0].id).unwrap();
-        assert_eq!(count(), 1);
+        assert_eq!(count(), 2);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

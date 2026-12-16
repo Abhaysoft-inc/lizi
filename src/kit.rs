@@ -148,12 +148,8 @@ pub fn kbd(ui: &mut Ui, key: &str) -> Response {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum BadgeVariant {
-    Default,
-    Secondary,
-    Outline,
     Success,
     Warning,
-    Destructive,
 }
 
 /// Input (Rust/UI `Input`): `h-9 rounded-md border border-input px-3 text-sm`, with a
@@ -196,16 +192,37 @@ pub fn input(ui: &mut Ui, salt: &str, text: &mut String, hint: &str, width: f32)
     resp.on_hover_cursor(egui::CursorIcon::Text)
 }
 
+/// "Ctrl+Shift+Space" as a row of key caps; click it to record new keys.
+pub fn key_combo(ui: &mut Ui, combo: &str, recording: bool) -> Response {
+    let p = pal();
+    let font = FontId::monospace(12.0);
+    let parts: Vec<String> = if recording { vec!["Press keys…".into()] } else { combo.split('+').map(|s| s.trim().to_string()).collect() };
+    let widths: Vec<f32> = parts.iter().map(|k| ui.painter().layout_no_wrap(k.clone(), font.clone(), p.text).size().x + 14.0).collect();
+    let total = widths.iter().sum::<f32>() + 4.0 * (parts.len() as f32 - 1.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(total, 26.0), Sense::click());
+    let mut x = rect.left();
+    for (k, w) in parts.iter().zip(widths) {
+        let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
+        let (fill, stroke) = if recording {
+            (p.blue.gamma_multiply(0.25), Stroke::new(1.0_f32, p.blue))
+        } else if resp.hovered() {
+            (p.accent, Stroke::new(1.0_f32, p.muted.gamma_multiply(0.6)))
+        } else {
+            (p.secondary, Stroke::new(1.0_f32, p.border))
+        };
+        ui.painter().rect(r, 6.0, fill, stroke);
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, k, font.clone(), p.text);
+        x += w + 4.0;
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click, then press new keys")
+}
+
 /// Badge: `rounded-md px-2 py-0.5 text-xs font-medium`.
 pub fn badge(ui: &mut Ui, text: &str, variant: BadgeVariant) -> Response {
     let p = pal();
     let (fill, fg, stroke) = match variant {
-        BadgeVariant::Default => (p.primary, p.on_primary, Stroke::NONE),
-        BadgeVariant::Secondary => (p.secondary, p.text, Stroke::NONE),
-        BadgeVariant::Outline => (Color32::TRANSPARENT, p.text, Stroke::new(1.0_f32, p.border)),
         BadgeVariant::Success => (p.green.gamma_multiply(0.18), p.green, Stroke::new(1.0_f32, p.green.gamma_multiply(0.35))),
         BadgeVariant::Warning => (p.amber.gamma_multiply(0.18), p.amber, Stroke::new(1.0_f32, p.amber.gamma_multiply(0.35))),
-        BadgeVariant::Destructive => (p.red.gamma_multiply(0.18), p.red, Stroke::new(1.0_f32, p.red.gamma_multiply(0.35))),
     };
     let g = ui.painter().layout_no_wrap(text.to_owned(), FontId::proportional(12.0), fg);
     let (rect, resp) = ui.allocate_exact_size(g.size() + vec2(16.0, 6.0), Sense::hover());

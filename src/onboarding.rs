@@ -12,7 +12,7 @@ use crate::kit::{self, Size, Variant};
 use crate::platform;
 use crate::settings::{self, Settings};
 use crate::theme::pal;
-use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontId, Key, Layout, Rect, RichText, Sense, Stroke, Ui};
+use eframe::egui::{self, pos2, vec2, Align, Color32, Key, Layout, Rect, RichText, Sense, Ui};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -197,31 +197,6 @@ impl Wizard {
         .inner
     }
 
-    /// "Ctrl+Shift+Space" as key caps; the whole thing is clickable.
-    fn keys(ui: &mut Ui, combo: &str, recording: bool) -> egui::Response {
-        let p = pal();
-        let font = FontId::monospace(12.0);
-        let parts: Vec<String> = if recording { vec!["Press keys…".into()] } else { combo.split('+').map(|s| s.trim().to_string()).collect() };
-        let widths: Vec<f32> = parts.iter().map(|k| ui.painter().layout_no_wrap(k.clone(), font.clone(), p.text).size().x + 14.0).collect();
-        let total = widths.iter().sum::<f32>() + 4.0 * (parts.len() as f32 - 1.0);
-        let (rect, resp) = ui.allocate_exact_size(vec2(total, 26.0), Sense::click());
-        let mut x = rect.left();
-        for (k, w) in parts.iter().zip(widths) {
-            let r = Rect::from_min_size(pos2(x, rect.top()), vec2(w, rect.height()));
-            let (fill, stroke) = if recording {
-                (p.blue.gamma_multiply(0.25), Stroke::new(1.0_f32, p.blue))
-            } else if resp.hovered() {
-                (p.accent, Stroke::new(1.0_f32, p.muted.gamma_multiply(0.6)))
-            } else {
-                (p.secondary, Stroke::new(1.0_f32, p.border))
-            };
-            ui.painter().rect(r, 6.0, fill, stroke);
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, k, font.clone(), p.text);
-            x += w + 4.0;
-        }
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Click, then press new keys")
-    }
-
     fn row(ui: &mut Ui, label: &str, right: impl FnOnce(&mut Ui)) {
         ui.horizontal(|ui| {
             ui.set_min_height(34.0);
@@ -314,7 +289,7 @@ impl Wizard {
         }
         ui.add_space(22.0);
         Self::field_label(ui, "Address");
-        let r = ui.add(egui::TextEdit::singleline(&mut self.s.llm_url).desired_width(ui.available_width()).margin(vec2(10.0, 7.0)).font(egui::TextStyle::Monospace));
+        let r = kit::input(ui, "llm_url", &mut self.s.llm_url, "http://127.0.0.1:11434", ui.available_width());
         if r.lost_focus() {
             changed = true;
         }
@@ -371,7 +346,7 @@ impl Wizard {
 
         Self::field_label(ui, "Main model");
         if !ollama && models.is_empty() {
-            ui.add(egui::TextEdit::singleline(&mut text).hint_text("model name").desired_width(ui.available_width()).margin(vec2(10.0, 7.0)));
+            kit::input(ui, "model_name", &mut text, "model name", ui.available_width());
         } else {
             self.model_combo(ui, "text", &mut text, &models, "", rec_text, ctx);
         }
@@ -390,7 +365,7 @@ impl Wizard {
         let rec = self.rec;
         let mut clicked: Option<Rec> = None;
         Self::row(ui, "Read my screen", |ui| {
-            if Self::keys(ui, &act, rec == Some(Rec::Act)).clicked() {
+            if kit::key_combo(ui, &act, rec == Some(Rec::Act)).clicked() {
                 clicked = Some(Rec::Act);
             }
         });
@@ -399,15 +374,15 @@ impl Wizard {
             kit::switch(ui, &mut self.s.voice_enabled);
             if on {
                 ui.add_space(10.0);
-                if Self::keys(ui, &voice, rec == Some(Rec::Voice)).clicked() {
+                if kit::key_combo(ui, &voice, rec == Some(Rec::Voice)).clicked() {
                     clicked = Some(Rec::Voice);
                 }
             }
         });
         Self::row(ui, "Approve / cancel", |ui| {
-            Self::keys(ui, "Esc", false);
+            kit::key_combo(ui, "Esc", false);
             ui.add_space(4.0);
-            Self::keys(ui, "Tab", false);
+            kit::key_combo(ui, "Tab", false);
         });
         if let Some(c) = clicked {
             self.rec = if self.rec == Some(c) { None } else { Some(c) };

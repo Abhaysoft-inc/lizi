@@ -32,7 +32,7 @@ pub fn transcribe(wav: Vec<u8>) -> Result<String> {
         }
     }
     let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(60))
         .no_proxy()
         .build()?;
     let form = Form::new()
@@ -99,6 +99,8 @@ pub fn start_server_if_available() -> Option<String> {
     let exe = find_file(&dir, |n| n == "whisper-server.exe" || n == "whisper-server")?;
     let model = find_file(&dir, |n| n.starts_with("ggml-") && n.ends_with(".bin"))?;
     let model = std::path::absolute(&model).unwrap_or(model);
+    // whisper.cpp uses 4 threads by default; most laptops have more cores to give it.
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(4, 8);
     let mut cmd = std::process::Command::new(&exe);
     cmd.current_dir(exe.parent().unwrap_or(&dir)).args([
         "-m",
@@ -109,6 +111,8 @@ pub fn start_server_if_available() -> Option<String> {
         &config::whisper_port().to_string(),
         "-l",
         &config::whisper_language(),
+        "-t",
+        &threads.to_string(),
     ]);
     #[cfg(windows)]
     {

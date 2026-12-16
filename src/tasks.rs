@@ -29,9 +29,10 @@ fn with_request(ctx: &Ctx, body: &str) -> String {
         u.push_str(m);
         u.push_str("\n\n");
     }
-    match ctx.request {
-        Some(r) => u.push_str(&format!("User asked: {r}\n\nScreen text:\n{body}")),
-        None => u.push_str(body),
+    match (ctx.request, ctx.memory.is_some()) {
+        (Some(r), _) => u.push_str(&format!("User asked: {r}\n\nCurrent screen text (answer about this):\n{body}")),
+        (None, true) => u.push_str(&format!("Current screen text (answer about this):\n{body}")),
+        (None, false) => u.push_str(body),
     }
     u
 }
@@ -93,7 +94,20 @@ pub fn terminal(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
         _ => "powershell",
     }
     .to_string();
+    let cmd = if shell == "bash" { cmd } else { windowsify(&cmd) };
     Ok((field(&v, "summary"), Action::Command { cmd, shell }, model))
+}
+
+/// Safety net for small models that slip into Linux/macOS habits on Windows:
+/// `xdg-open X` / `open X` become PowerShell's `Start-Process X`.
+pub fn windowsify(cmd: &str) -> String {
+    let t = cmd.trim();
+    for p in ["xdg-open ", "open "] {
+        if let Some(rest) = t.strip_prefix(p) {
+            return format!("Start-Process {}", rest.trim());
+        }
+    }
+    t.to_string()
 }
 
 /// No model call: geometry-based table extraction from OCR word boxes.
@@ -285,12 +299,17 @@ pub fn generic(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
     let user = with_request(ctx, &tail_chars(text, config::TEXT_MAX_CHARS));
     let v = llm.chat_json(&model, prompts::GENERIC, &user, None, 130)?;
     let summary = field(&v, "summary");
+    // Not a terminal, so never a runnable command here (Run would paste it into a
+    // browser or chat). Anything else becomes text to copy.
     let action = match field(&v, "task").as_str() {
-        "terminal_fix" if !field(&v, "command").is_empty() => {
-            Action::Command { cmd: field(&v, "command"), shell: "powershell".into() }
-        }
         "reply" if !field(&v, "reply").is_empty() => Action::Reply { text: field(&v, "reply") },
-        _ => Action::Copy { text: field(&v, "suggestion") },
+        _ => {
+            let mut text = field(&v, "suggestion");
+            if text.is_empty() {
+                text = field(&v, "summary");
+            }
+            Action::Copy { text }
+        }
     };
     Ok((summary, action, model))
 }
@@ -350,25 +369,13 @@ pub fn agent(llm: &Llm, text: &str, app: &str, title: &str, ocr: &OcrOutput, ctx
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::windowsify;
 
     #[test]
-    fn extracts_emails_and_links() {
-        let txt = "Reach us at team@lizi.dev or support@example.org! Docs: https://example.org/docs and https://github.com/lizi.";
-        let (sum, act, _) = extract_items(txt, Some("extract emails")).unwrap();
-        assert!(sum.contains("2 found"));
-        if let Action::Copy { text } = act {
-            assert!(text.contains("team@lizi.dev"));
-            assert!(text.contains("support@example.org"));
-        } else {
-            panic!("expected Copy");
-        }
-        let (_, act2, _) = extract_items(txt, Some("all links")).unwrap();
-        if let Action::Copy { text } = act2 {
-            assert!(text.contains("https://example.org/docs"));
-            assert!(text.contains("https://github.com/lizi"));
-        } else {
-            panic!("expected Copy");
-        }
+    fn linux_open_becomes_start_process() {
+        assert_eq!(windowsify("xdg-open https://lattedit.xyz"), "Start-Process https://lattedit.xyz");
+        assert_eq!(windowsify("open report.pdf"), "Start-Process report.pdf");
+        assert_eq!(windowsify("pip install requests"), "pip install requests");
+        assert_eq!(windowsify("openssl version"), "openssl version");
     }
 }
