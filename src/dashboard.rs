@@ -179,16 +179,43 @@ pub(crate) fn style(ctx: &egui::Context) {
         s.spacing.interact_size.y = 32.0;
         s.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
         s.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
-        s.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(24.0));
+        s.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(22.0));
+        s.spacing.slider_width = 220.0;
     });
 }
 
+/// A page section: no box, just space above it (the setup wizard's look).
 pub(crate) fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    crate::kit::card(ui, add)
+    ui.add_space(26.0);
+    add(ui)
 }
 
+/// One memory: a hairline above it, no box.
+fn mem_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.add_space(10.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(r, 0.0, pal().border);
+    ui.add_space(8.0);
+    add(ui);
+}
+
+/// Section title + one muted line.
 pub(crate) fn section(ui: &mut Ui, title: &str, sub: &str) {
-    crate::kit::card_header(ui, title, sub);
+    ui.label(RichText::new(title).size(15.0).color(pal().text));
+    if !sub.is_empty() {
+        ui.add_space(-4.0);
+        ui.label(RichText::new(sub).size(13.0).color(pal().muted));
+    }
+    ui.add_space(8.0);
+}
+
+/// A slider with a small handle (egui sizes the handle from the row height).
+fn slider(ui: &mut Ui, s: egui::Slider) -> egui::Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 20.0;
+        ui.add(s)
+    })
+    .inner
 }
 
 fn status_pill(ui: &mut Ui, label: &str, state: Option<bool>, detail: &str) {
@@ -198,15 +225,11 @@ fn status_pill(ui: &mut Ui, label: &str, state: Option<bool>, detail: &str) {
         Some(false) => ("Not running", B::Destructive),
         None => ("Checking…", B::Secondary),
     };
-    card(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(label).strong());
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                crate::kit::badge(ui, t, v);
-            });
-        });
-        ui.label(RichText::new(detail).color(pal().muted).size(12.5));
-    });
+    let _ = (t, v);
+    ui.add_space(18.0);
+    dot_label(ui, state, label);
+    ui.add_space(-4.0);
+    ui.label(RichText::new(detail).color(pal().muted).size(12.5));
 }
 
 /// Status dot + label on one line (green running, red not running, grey unknown/off).
@@ -252,7 +275,8 @@ pub(crate) fn switch_row(ui: &mut Ui, on: &mut bool, title: &str, sub: &str) -> 
     let mut flipped = false;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new(title).strong());
+            ui.label(RichText::new(title).size(14.5));
+            ui.add_space(-6.0);
             ui.label(RichText::new(sub).color(pal().muted).size(12.5));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -428,6 +452,7 @@ impl Dashboard {
             }
         });
 
+        ui.add_space(22.0);
         ui.horizontal(|ui| {
             let r = crate::kit::input(ui, "mem_search", &mut self.mem_filter, "Search memories…", 240.0);
             if r.changed() {
@@ -449,7 +474,7 @@ impl Dashboard {
         let now = chrono::Utc::now().timestamp();
         let mut delete = None;
         for it in &self.mem_items {
-            card(ui, |ui| {
+            mem_row(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (c, name) = match it.kind.as_str() {
                         "reply" => (pal().green, "Reply"),
@@ -464,7 +489,7 @@ impl Dashboard {
                     let ago = if age < 3600 { format!("{} min ago", age / 60) } else if age < 86_400 { format!("{} h ago", age / 3600) } else { format!("{} d ago", age / 86_400) };
                     ui.label(RichText::new(format!("{ago} · {} · {}", it.app, it.title)).color(pal().muted).size(12.5));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Delete").clicked() {
+                        if crate::kit::button_ex(ui, "Delete", crate::kit::Variant::Ghost, crate::kit::Size::Sm, true).clicked() {
                             delete = Some(it.id);
                         }
                     });
@@ -590,27 +615,20 @@ impl Dashboard {
     fn shortcut_row(&mut self, ui: &mut Ui, which: Recording, title: &str, sub: &str) {
         let rec = self.recording == Some(which);
         ui.horizontal(|ui| {
+            ui.set_min_height(44.0);
             ui.vertical(|ui| {
-                ui.label(RichText::new(title).strong());
+                ui.label(RichText::new(title).size(14.5));
+                ui.add_space(-6.0);
                 ui.label(RichText::new(sub).color(pal().muted).size(12.5));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let label = if rec { "Cancel" } else { "Change" };
-                if outline(ui, label) {
+                let value = match which {
+                    Recording::Act => self.edit.act_hotkey.clone(),
+                    Recording::Voice => self.edit.voice_hotkey.clone(),
+                };
+                if crate::kit::key_combo(ui, &value, rec).clicked() {
                     self.recording = if rec { None } else { Some(which) };
                 }
-                let value = match which {
-                    Recording::Act => &self.edit.act_hotkey,
-                    Recording::Voice => &self.edit.voice_hotkey,
-                };
-                let (text, fill) = if rec {
-                    ("Press the new keys…".to_string(), pal().blue.linear_multiply(0.35))
-                } else {
-                    (value.clone(), pal().field)
-                };
-                egui::Frame::none().fill(fill).rounding(Rounding::same(10.0)).inner_margin(vec2(14.0, 7.0)).show(ui, |ui| {
-                    ui.label(RichText::new(text).monospace().strong());
-                });
             });
         });
     }
@@ -657,21 +675,23 @@ impl Dashboard {
 
     fn shortcuts(&mut self, ui: &mut Ui) {
         ui.heading("Shortcuts");
-        ui.label(RichText::new("Click Change, then press the new key combination (Esc to cancel).").color(pal().muted));
+        ui.label(RichText::new("Click a shortcut, then press the new keys. Esc cancels.").color(pal().muted));
         card(ui, |ui| {
-            self.shortcut_row(ui, Recording::Act, "Read screen", "Captures the active window and suggests the next step");
-            ui.separator();
-            self.shortcut_row(ui, Recording::Voice, "Voice", "Say what you want; stops when you stop talking");
+            self.shortcut_row(ui, Recording::Act, "Read my screen", "Looks at the active window and suggests the next step");
+            ui.add_space(6.0);
+            self.shortcut_row(ui, Recording::Voice, "Talk to me", "Say what you want; I stop when you stop talking");
         });
         card(ui, |ui| {
             section(ui, "In the island", "");
-            egui::Grid::new("fixedkeys").spacing(vec2(30.0, 8.0)).show(ui, |ui| {
-                for (k, d) in [("Tab", "Approve"), ("Esc", "Cancel"), ("Click outside", "Cancel")] {
-                    ui.label(RichText::new(k).monospace());
-                    ui.label(RichText::new(d).color(pal().muted));
-                    ui.end_row();
-                }
-            });
+            for (k, d) in [("Tab", "Approve"), ("Esc", "Cancel (or click outside)")] {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(34.0);
+                    ui.label(RichText::new(d).size(14.5));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        crate::kit::key_combo(ui, k, false);
+                    });
+                });
+            }
         });
     }
 
@@ -708,7 +728,7 @@ impl Dashboard {
             section(ui, "Vision model", "Used when the screen has little text (images, charts).");
             model_combo(ui, "vision", &mut self.edit.vision_model, &models, false);
             ui.add_space(6.0);
-            ui.add(egui::Slider::new(&mut self.edit.min_ocr_words, 5..=80).text("use vision below this many words"));
+            slider(ui, egui::Slider::new(&mut self.edit.min_ocr_words, 5..=80).text("use vision below this many words"));
         });
     }
 
@@ -739,8 +759,8 @@ impl Dashboard {
         });
         card(ui, |ui| {
             section(ui, "Listening", "");
-            ui.add(egui::Slider::new(&mut self.edit.voice_silence_secs, 0.5..=3.0).step_by(0.1).suffix(" s").text("stop after this much silence"));
-            ui.add(egui::Slider::new(&mut self.edit.voice_max_secs, 4.0..=30.0).step_by(1.0).suffix(" s").text("maximum recording length"));
+            slider(ui, egui::Slider::new(&mut self.edit.voice_silence_secs, 0.5..=3.0).step_by(0.1).suffix(" s").text("stop after this much silence"));
+            slider(ui, egui::Slider::new(&mut self.edit.voice_max_secs, 4.0..=30.0).step_by(1.0).suffix(" s").text("maximum recording length"));
         });
     }
 
@@ -762,7 +782,7 @@ impl Dashboard {
             section(ui, "Hide replies automatically", "The card closes after this many seconds without you touching it. Hovering or typing restarts the count.");
             ui.horizontal(|ui| {
                 let mut v = self.edit.auto_hide_secs as f32;
-                ui.add(egui::Slider::new(&mut v, 0.0..=60.0).step_by(1.0).show_value(false));
+                slider(ui, egui::Slider::new(&mut v, 0.0..=60.0).step_by(1.0).show_value(false));
                 self.edit.auto_hide_secs = v as u32;
                 let t = if self.edit.auto_hide_secs == 0 { "Never".to_string() } else { format!("{} s", self.edit.auto_hide_secs) };
                 ui.label(RichText::new(t).strong());
@@ -771,7 +791,7 @@ impl Dashboard {
         card(ui, |ui| {
             section(ui, "Island glass", "Lower = more see-through (harder to read over busy wallpapers).");
             let mut a = self.edit.glass_alpha as f32;
-            ui.add(egui::Slider::new(&mut a, 120.0..=255.0).text("opacity"));
+            slider(ui, egui::Slider::new(&mut a, 120.0..=255.0).text("opacity"));
             self.edit.glass_alpha = a as u8;
             // Live preview pill.
             let (r, _) = ui.allocate_exact_size(vec2(360.0, 46.0), Sense::hover());
@@ -786,7 +806,7 @@ impl Dashboard {
         });
         card(ui, |ui| {
             section(ui, "Chat apps", "Share of the window taken by the chat list on the left (ignored when picking the message to reply to).");
-            ui.add(egui::Slider::new(&mut self.edit.chat_sidebar, 0.0..=0.5).step_by(0.01).text("chat list width"));
+            slider(ui, egui::Slider::new(&mut self.edit.chat_sidebar, 0.0..=0.5).step_by(0.01).text("chat list width"));
             ui.label(RichText::new("WhatsApp desktop maximised ≈ 0.28. WhatsApp Web in a narrow window: try 0.35–0.40.").color(pal().muted).size(12.5));
         });
     }
@@ -803,7 +823,7 @@ impl Dashboard {
         ui.label(RichText::new("Timings only: screen content and replies are never stored.").color(pal().muted));
         card(ui, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                egui::Grid::new("hist").striped(true).num_columns(6).spacing(vec2(22.0, 8.0)).show(ui, |ui| {
+                egui::Grid::new("hist").striped(false).num_columns(6).spacing(vec2(22.0, 8.0)).show(ui, |ui| {
                     for h in ["Time", "Task", "App", "OCR", "Model", "Total"] {
                         ui.label(RichText::new(h).color(pal().muted).size(12.5));
                     }
@@ -881,9 +901,10 @@ impl eframe::App for Dashboard {
         ctx.request_repaint_after(Duration::from_secs(2));
 
         egui::SidePanel::left("nav")
+            .show_separator_line(false)
             .exact_width(210.0)
             .resizable(false)
-            .frame(egui::Frame::none().fill(pal().side).stroke(egui::Stroke::new(1.0_f32, pal().border)).inner_margin(vec2(12.0, 18.0)))
+            .frame(egui::Frame::none().fill(pal().side).inner_margin(egui::Margin { left: 14.0, right: 14.0, top: 26.0, bottom: 18.0 }))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
@@ -917,7 +938,8 @@ impl eframe::App for Dashboard {
         let settings_tab = matches!(self.tab, Tab::Shortcuts | Tab::Models | Tab::Voice | Tab::Appearance);
         if settings_tab || self.toast.is_some() {
             egui::TopBottomPanel::bottom("savebar")
-                .frame(egui::Frame::none().fill(pal().bg).stroke(egui::Stroke::new(1.0_f32, pal().border)).inner_margin(vec2(20.0, 10.0)))
+                .frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin { left: 48.0, right: 40.0, top: 10.0, bottom: 22.0 }))
+                .show_separator_line(false)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         if let Some((m, ok, t)) = &self.toast {
@@ -927,19 +949,18 @@ impl eframe::App for Dashboard {
                         }
                         if settings_tab {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.add_enabled_ui(dirty, |ui| {
-                                    if primary(ui, "Save & apply") {
-                                        self.save();
-                                    }
-                                });
-                                if dirty && crate::kit::button(ui, "Discard", crate::kit::Variant::Ghost) {
+                                use crate::kit::{button_ex, Size, Variant};
+                                if button_ex(ui, "Save", Variant::Default, Size::Lg, dirty).clicked() {
+                                    self.save();
+                                }
+                                if dirty && button_ex(ui, "Discard", Variant::Ghost, Size::Lg, true).clicked() {
                                     self.edit = self.saved.clone();
                                 }
-                                if outline(ui, "Reset to defaults") {
+                                if !dirty && button_ex(ui, "Reset to defaults", Variant::Ghost, Size::Lg, true).clicked() {
                                     self.edit = Settings::default();
                                 }
                                 if dirty {
-                                    crate::kit::badge(ui, "Unsaved changes", crate::kit::BadgeVariant::Warning);
+                                    ui.label(RichText::new("Unsaved changes").size(13.0).color(pal().muted));
                                 }
                             });
                         }
@@ -948,9 +969,11 @@ impl eframe::App for Dashboard {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(pal().bg).inner_margin(vec2(26.0, 22.0)))
+            .frame(egui::Frame::none().fill(pal().bg).inner_margin(egui::Margin { left: 48.0, right: 20.0, top: 40.0, bottom: 0.0 }))
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.tab {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_max_width(640.0);
+                    match self.tab {
                     Tab::Overview => self.overview(ui),
                     Tab::Shortcuts => self.shortcuts(ui),
                     Tab::Models => self.models(ui),
@@ -959,6 +982,8 @@ impl eframe::App for Dashboard {
                     Tab::Memory => self.memory_page(ui),
                     Tab::History => self.history(ui),
                     Tab::Privacy => self.privacy(ui),
+                    }
+                    ui.add_space(30.0);
                 });
             });
     }
