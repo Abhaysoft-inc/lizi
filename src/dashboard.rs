@@ -279,10 +279,6 @@ pub(crate) fn switch_row(ui: &mut Ui, on: &mut bool, title: &str, sub: &str) -> 
     flipped
 }
 
-pub(crate) fn primary(ui: &mut Ui, text: &str) -> bool {
-    crate::kit::button_ex(ui, text, crate::kit::Variant::Default, crate::kit::Size::Md, ui.is_enabled()).clicked()
-}
-
 /// Outline button (Rust/UI `ButtonVariant::Outline`).
 pub(crate) fn outline(ui: &mut Ui, text: &str) -> bool {
     crate::kit::button(ui, text, crate::kit::Variant::Outline)

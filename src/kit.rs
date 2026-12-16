@@ -1,15 +1,14 @@
 //! Lizi's component kit: egui versions of Rust/UI (rust-ui.com, shadcn-style)
 //! components, drawn to the same specs: Button (default / secondary / outline /
-//! ghost / destructive; sm / default / lg), Card, Switch, Tabs, Badge, Kbd, and
+//! ghost / destructive; sm / default / lg), Switch, Tabs, Badge, Kbd, and
 //! the egui visuals for inputs and selects. Colours come from `theme::pal()`.
 
 use crate::theme::pal;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, FontId, Rect, Response, RichText, Rounding, Sense, Shadow, Stroke, Ui};
 
-/// rounded-md / rounded-lg / rounded-xl (Rust/UI radius scale).
+/// rounded-md / rounded-lg (Rust/UI radius scale).
 pub const R_MD: f32 = 8.0;
 pub const R_LG: f32 = 10.0;
-pub const R_XL: f32 = 14.0;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Variant {
@@ -229,32 +228,6 @@ pub fn badge(ui: &mut Ui, text: &str, variant: BadgeVariant) -> Response {
     ui.painter().rect(rect, 6.0, fill, stroke);
     ui.painter().galley(rect.center() - g.size() / 2.0, g, fg);
     resp
-}
-
-/// Card: `rounded-xl border bg-card shadow-sm`, padding px-6 (24) / py-6 (here 20 for density).
-pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let p = pal();
-    egui::Frame::none()
-        .fill(p.card)
-        .stroke(Stroke::new(1.0_f32, p.border))
-        .rounding(Rounding::same(R_XL))
-        .shadow(Shadow { offset: vec2(0.0, 1.0), blur: 3.0, spread: 0.0, color: Color32::from_black_alpha(if p.dark { 60 } else { 12 }) })
-        .inner_margin(vec2(22.0, 18.0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            add(ui)
-        })
-        .inner
-}
-
-/// CardTitle (`leading-none font-semibold`) + CardDescription (`text-sm text-muted-foreground`).
-pub fn card_header(ui: &mut Ui, title: &str, description: &str) {
-    ui.label(RichText::new(title).size(15.5).strong().color(pal().text));
-    if !description.is_empty() {
-        ui.add_space(-2.0);
-        ui.label(RichText::new(description).size(13.5).color(pal().muted));
-    }
-    ui.add_space(6.0);
 }
 
 /// Switch: track `h-6 w-11 rounded-full` (checked bg-primary, unchecked bg-input),
