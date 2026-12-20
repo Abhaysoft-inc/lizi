@@ -407,6 +407,7 @@ impl Dashboard {
             self.mem_items = crate::memory::list(&self.mem_filter, kind, 300);
             self.mem_loaded = Some(Instant::now());
         }
+        let pending = crate::memory::pending_count();
         ui.horizontal(|ui| {
             ui.heading("Memory");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -430,9 +431,25 @@ impl Dashboard {
                         let _ = platform::open_file(d);
                     }
                 }
+                if pending > 0 && outline(ui, &format!("Consolidate now ({pending})")) {
+                    std::thread::spawn(|| {
+                        let _ = crate::memory::consolidate_now();
+                    });
+                    self.toast("Consolidating queued turns…", true);
+                    self.mem_loaded = None;
+                }
             });
         });
-        ui.label(RichText::new(format!("{} items · {}", crate::memory::count(), crate::memory::path().display())).color(pal().muted).size(12.5));
+        ui.label(
+            RichText::new(format!(
+                "{} memories · {} queued · {}",
+                crate::memory::count(),
+                pending,
+                crate::memory::path().display()
+            ))
+            .color(pal().muted)
+            .size(12.5),
+        );
 
         card(ui, |ui| {
             if switch_row(ui, &mut self.edit.memory_enabled, "Remember things",
@@ -447,7 +464,7 @@ impl Dashboard {
             if r.changed() {
                 self.mem_loaded = None;
             }
-            let items = [("", "All"), ("fact", "Facts"), ("reply", "Replies"), ("chat", "Chats"), ("screen", "Screens"), ("fix", "Fixes"), ("task", "Tasks")]
+            let items = [("", "All"), ("fix", "Fixes"), ("preference", "Preferences"), ("fact", "Facts")]
                 .map(|(k, n)| (k.to_string(), n));
             if crate::kit::tabs(ui, &mut self.mem_kind, &items) {
                 self.mem_loaded = None;
@@ -462,25 +479,34 @@ impl Dashboard {
         }
         let now = chrono::Utc::now().timestamp();
         let mut delete = None;
+        let mut promote = None;
         for it in &self.mem_items {
             mem_row(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (c, name) = match it.kind.as_str() {
                         "fact" => (pal().blue, "Fact"),
-                        "reply" => (pal().green, "Reply"),
-                        "chat" => (pal().blue, "Chat"),
+                        "preference" => (pal().green, "Preference"),
                         "fix" => (pal().amber, "Fix"),
-                        "task" => (pal().amber, "Task"),
-                        _ => (pal().muted, "Screen"),
+                        _ => (pal().muted, "Memory"),
                     };
                     egui::Frame::none().fill(c.linear_multiply(0.25)).rounding(Rounding::same(999.0)).inner_margin(vec2(9.0, 2.0))
                         .show(ui, |ui| ui.label(RichText::new(name).color(c).size(12.0).strong()));
                     let age = (now - it.ts).max(0);
                     let ago = if age < 3600 { format!("{} min ago", age / 60) } else if age < 86_400 { format!("{} h ago", age / 3600) } else { format!("{} d ago", age / 86_400) };
-                    ui.label(RichText::new(format!("{ago} · {} · {}", it.app, it.title)).color(pal().muted).size(12.5));
+                    let meta = if it.title.is_empty() {
+                        format!("{ago} · {}", it.app)
+                    } else {
+                        format!("{ago} · {} · {}", it.app, it.title)
+                    };
+                    ui.label(RichText::new(meta).color(pal().muted).size(12.5));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if crate::kit::button_ex(ui, "Delete", crate::kit::Variant::Ghost, crate::kit::Size::Sm, true).clicked() {
                             delete = Some(it.id);
+                        }
+                        if it.app == "quarantine"
+                            && crate::kit::button_ex(ui, "Approve", crate::kit::Variant::Ghost, crate::kit::Size::Sm, true).clicked()
+                        {
+                            promote = Some(it.id);
                         }
                     });
                 });
@@ -491,6 +517,10 @@ impl Dashboard {
                     r.on_hover_text(&it.text);
                 }
             });
+        }
+        if let Some(id) = promote {
+            let _ = crate::memory::promote(id);
+            self.mem_loaded = None;
         }
         if let Some(id) = delete {
             let _ = crate::memory::delete(id);

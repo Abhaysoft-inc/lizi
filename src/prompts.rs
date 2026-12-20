@@ -80,6 +80,7 @@ Reply ONLY with JSON:
 If a "User asked:" line is given, follow that instruction."#;
 
 /// Background fact extraction for memory (Mem0-style): lasting facts only.
+#[allow(dead_code)]
 pub const FACTS: &str = r#"From this chat exchange, extract lasting facts worth remembering later:
 plans, dates, times, places, names, decisions, preferences, promises, who is doing what.
 Each fact is one short standalone sentence that names who it is about. Skip greetings, small talk and anything only true right now.

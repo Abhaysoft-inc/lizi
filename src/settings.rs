@@ -105,7 +105,7 @@ pub fn migrate_old_data() {
     if std::fs::create_dir_all(&new_dir).is_err() {
         return;
     }
-    for f in ["settings.json", "memory.db", "memory.db-wal", "memory.db-shm"] {
+    for f in ["settings.json", "core_memory.yaml", "memory.db", "memory.db-wal", "memory.db-shm"] {
         let from = old_dir.join(f);
         if from.exists() {
             let _ = std::fs::copy(&from, new_dir.join(f));

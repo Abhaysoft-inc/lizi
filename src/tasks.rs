@@ -82,8 +82,9 @@ fn detect_language_hint(text: &str) -> &'static str {
 
 pub fn terminal(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
     let model = config::code_model();
+    let sys = crate::memory::system_prompt(prompts::TERMINAL);
     let user = with_request(ctx, &last_lines(text, config::TERMINAL_MAX_LINES));
-    let v = llm.chat_json(&model, prompts::TERMINAL, &user, None, 120)?;
+    let v = llm.chat_json(&model, &sys, &user, None, 120)?;
     let cmd = field(&v, "command");
     if cmd.is_empty() {
         return Err(anyhow!("model gave no command"));
@@ -121,18 +122,31 @@ pub fn table(ocr: &OcrOutput) -> Option<Outcome> {
 pub fn reply(
     llm: &Llm,
     ocr: &OcrOutput,
+    bgra: Option<&[u8]>,
     width: u32,
     height: u32,
     text: &str,
     ctx: &Ctx,
 ) -> Result<Outcome> {
-    reply_with_mode(llm, ocr, width, height, text, ctx, false)
+    reply_with_mode(llm, ocr, bgra, width, height, text, ctx, false)
+}
+
+fn reply_length_hint(incoming: &str) -> &'static str {
+    let words = incoming.split_whitespace().count();
+    if words <= 8 {
+        "Reply length: very short (1 brief line, ~3-12 words) matching their quick message."
+    } else if words <= 25 {
+        "Reply length: concise (1-2 short sentences, ~8-25 words)."
+    } else {
+        "Reply length: clear and concise (1-3 short sentences, max 40 words) addressing their points."
+    }
 }
 
 /// Reply to the LATEST incoming chat messages or an open email thread.
 pub fn reply_with_mode(
     llm: &Llm,
     ocr: &OcrOutput,
+    bgra: Option<&[u8]>,
     width: u32,
     height: u32,
     text: &str,
@@ -143,8 +157,9 @@ pub fn reply_with_mode(
     if is_email {
         let body = tail_chars(text, config::TEXT_MAX_CHARS);
         let lang_hint = detect_language_hint(&body);
+        let sys = crate::memory::system_prompt(prompts::EMAIL);
         let user = format!("{}\n\n{}", with_request(ctx, &body), lang_hint);
-        let v = llm.chat_json(&model, prompts::EMAIL, &user, None, 200)?;
+        let v = llm.chat_json(&model, &sys, &user, None, 200)?;
         let reply = field(&v, "reply");
         if reply.is_empty() {
             return Err(anyhow!("model gave no email reply"));
@@ -153,17 +168,37 @@ pub fn reply_with_mode(
         let summary = if summary.is_empty() { "Email reply draft".into() } else { summary };
         return Ok((summary, Action::Reply { text: reply }, model));
     }
-    let bubbles = chat::parse(ocr, width as f32, height as f32);
+    let bubbles = match bgra {
+        Some(px) => chat::parse_with_image(ocr, px, width, height),
+        None => chat::parse(ocr, width as f32, height as f32),
+    };
     let latest_run = chat::latest_incoming_run(&bubbles);
+    let my_turn_last = !bubbles.is_empty() && chat::last_message_is_mine(&bubbles);
     let user = match &latest_run {
         Some(latest) => {
             let transcript = chat::transcript(&bubbles, 12);
             let lang_hint = detect_language_hint(latest);
+            let len_hint = reply_length_hint(latest);
             let mut u = ctx.memory.map(|m| format!("{m}\n\n")).unwrap_or_default();
             u += &format!(
-                "Conversation, oldest first (THEM = other people, ME = the user):\n{}\n\nLATEST message(s) from THEM to reply to:\nTHEM: {}\n\n{}\nWrite ME's natural reply to the last few messages above.",
+                "Conversation, oldest first (THEM = other people, ME = the user):\n{}\n\nLATEST unanswered message(s) from THEM to reply to:\nTHEM: {}\n\n{}\n{}\nWrite ME's natural reply ONLY to the latest message(s) above.",
                 transcript,
                 latest,
+                lang_hint,
+                len_hint
+            );
+            if let Some(r) = ctx.request {
+                u.push_str(&format!("\n\nUser asked: {r}"));
+            }
+            u
+        }
+        None if my_turn_last => {
+            let transcript = chat::transcript(&bubbles, 10);
+            let lang_hint = detect_language_hint(&transcript);
+            let mut u = ctx.memory.map(|m| format!("{m}\n\n")).unwrap_or_default();
+            u += &format!(
+                "Conversation, oldest first (THEM = other people, ME = the user):\n{}\n\nNote: ME already sent the newest message(s) at the bottom. Write a brief natural follow-up from ME (1 short line, do NOT re-answer older THEM messages).\n{}",
+                transcript,
                 lang_hint
             );
             if let Some(r) = ctx.request {
@@ -183,7 +218,8 @@ pub fn reply_with_mode(
     } else {
         (prompts::REPLY_FAST, 100)
     };
-    let v = llm.chat_json(&model, prompt, &user, None, max)?;
+    let sys = crate::memory::system_prompt(prompt);
+    let v = llm.chat_json(&model, &sys, &user, None, max)?;
     let mut reply = field(&v, "reply");
     for prefix in ["ME:", "Me:", "me:"] {
         if let Some(rest) = reply.strip_prefix(prefix) {
@@ -195,10 +231,11 @@ pub fn reply_with_mode(
     }
     // Show what the model understood, so a wrong reading is obvious before Approve.
     let meaning = field(&v, "meaning");
-    let summary = match (&latest_run, meaning.is_empty()) {
-        (Some(_), false) => format!("They: {}", truncate(&meaning, 80)),
-        (Some(l), true) => format!("Replying to: {}", truncate(l, 70)),
-        (None, _) => field(&v, "summary"),
+    let summary = match (&latest_run, meaning.is_empty(), my_turn_last) {
+        (Some(_), false, _) => format!("They: {}", truncate(&meaning, 80)),
+        (Some(l), true, _) => format!("Replying to: {}", truncate(l, 70)),
+        (None, _, true) => "Follow-up after your last message".into(),
+        (None, _, false) => field(&v, "summary"),
     };
     Ok((summary, Action::Reply { text: reply }, model))
 }
@@ -210,8 +247,9 @@ fn truncate(s: &str, n: usize) -> String {
 
 pub fn pdf_summary(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
     let model = config::text_model();
+    let sys = crate::memory::system_prompt(prompts::PDF_SUMMARY);
     let user = with_request(ctx, &tail_chars(text, config::TEXT_MAX_CHARS));
-    let v = llm.chat_json(&model, prompts::PDF_SUMMARY, &user, None, 140)?;
+    let v = llm.chat_json(&model, &sys, &user, None, 140)?;
     let summary = field(&v, "summary");
     let bullets: Vec<String> = v
         .get("bullets")
@@ -244,8 +282,9 @@ pub fn ask_summary(text: &str) -> Outcome {
 
 pub fn spreadsheet(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
     let model = config::text_model();
+    let sys = crate::memory::system_prompt(prompts::SPREADSHEET);
     let user = with_request(ctx, &tail_chars(text, config::TEXT_MAX_CHARS));
-    let v = llm.chat_json(&model, prompts::SPREADSHEET, &user, None, 110)?;
+    let v = llm.chat_json(&model, &sys, &user, None, 110)?;
     let summary = field(&v, "summary");
     let mut suggestion = field(&v, "suggestion");
     if suggestion.is_empty() {
@@ -288,8 +327,9 @@ pub fn form_fill(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
         prefix.push_str(&prof);
         prefix.push_str("\n\n");
     }
+    let sys = crate::memory::system_prompt(prompts::FORM);
     let body = format!("{prefix}{}", with_request(ctx, &tail_chars(text, config::TEXT_MAX_CHARS)));
-    let v = llm.chat_json(&model, prompts::FORM, &body, None, 200)?;
+    let v = llm.chat_json(&model, &sys, &body, None, 200)?;
     let summary = field(&v, "summary");
     let raw_fields: Vec<FormField> = v
         .get("fields")
@@ -346,8 +386,9 @@ pub fn extract_items(text: &str, request: Option<&str>) -> Option<Outcome> {
 
 pub fn generic(llm: &Llm, text: &str, ctx: &Ctx) -> Result<Outcome> {
     let model = config::text_model();
+    let sys = crate::memory::system_prompt(prompts::GENERIC);
     let user = with_request(ctx, &tail_chars(text, config::TEXT_MAX_CHARS));
-    let v = llm.chat_json(&model, prompts::GENERIC, &user, None, 95)?;
+    let v = llm.chat_json(&model, &sys, &user, None, 95)?;
     let summary = field(&v, "summary");
     // Not a terminal, so never a runnable command here (Run would paste it into a
     // browser or chat). Anything else becomes text to copy.
@@ -373,7 +414,8 @@ pub fn vision(llm: &Llm, cap: &Captured, ctx: &Ctx) -> Result<Outcome> {
         ctx.memory.map(|m| format!("{m}\n\n")).unwrap_or_default(),
         ctx.request.unwrap_or("What should I do next here?")
     );
-    let v = llm.chat_json(&model, prompts::VISION, &q, Some(b64), 160)?;
+    let sys = crate::memory::system_prompt(prompts::VISION);
+    let v = llm.chat_json(&model, &sys, &q, Some(b64), 160)?;
     Ok((field(&v, "summary"), Action::Copy { text: field(&v, "suggestion") }, model))
 }
 
@@ -406,7 +448,8 @@ pub fn agent(llm: &Llm, text: &str, app: &str, title: &str, ocr: &OcrOutput, ctx
     }
     let screen: String = text.chars().take(800).collect();
     user.push_str(&format!("Active window: {app} - {title}\nScreen text (for context):\n{screen}\n\nRequest: {request}"));
-    let v = llm.chat_json(&model, prompts::AGENT, &user, None, 260)?;
+    let sys = crate::memory::system_prompt(prompts::AGENT);
+    let v = llm.chat_json(&model, &sys, &user, None, 260)?;
     let (summary, mut steps) = crate::agent::parse_plan(&v)?;
     // Tables come from OCR geometry, never from the model.
     for st in steps.iter_mut() {

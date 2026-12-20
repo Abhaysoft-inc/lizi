@@ -361,8 +361,6 @@ impl App {
         match (&p.action, click) {
             (Action::Reply { .. }, Click::Paste | Click::Copy) => {
                 let exchange = format!("They said: {} | I replied: {}", p.context, edit);
-                // Kept for the Memory page; the reply prompt only sees the facts below.
-                crate::memory::remember(crate::memory::kind::REPLY, &p.process, &p.title, &exchange, false);
                 crate::memory::learn_facts(&p.process, &p.title, &exchange);
             }
             (Action::Form { .. }, Click::AutoFillForm | Click::SaveProfile) => {

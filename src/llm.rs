@@ -152,6 +152,7 @@ pub fn list_models(engine: &str, url: &str, timeout_ms: u64) -> Result<Vec<Strin
 }
 
 /// Text embedding for memory search (None on any failure: memory falls back to keywords).
+#[allow(dead_code)]
 pub fn embed(model: &str, text: &str, timeout_ms: u64) -> Option<Vec<f32>> {
     let url = config::llm_url();
     let c = client(Duration::from_millis(timeout_ms));

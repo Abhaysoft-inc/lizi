@@ -133,6 +133,9 @@ fn main() -> eframe::Result<()> {
                             last = now;
                             settings::reload();
                             platform::post_reload_hotkeys();
+                            if settings::get().memory_enabled {
+                                std::thread::spawn(|| memory::warm_up());
+                            }
                             ctx.request_repaint();
                         }
                     }

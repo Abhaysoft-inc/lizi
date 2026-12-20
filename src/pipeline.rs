@@ -220,7 +220,7 @@ fn analyze(
 
     // Memory: recall what's relevant to this moment.
     let latest = if task == Task::Reply {
-        chat::latest_incoming_run(&chat::parse(&ocr, cap.width as f32, cap.height as f32))
+        chat::latest_incoming_run(&chat::parse_with_image(&ocr, &cap.bgra, cap.width, cap.height))
     } else {
         None
     };
@@ -244,7 +244,7 @@ fn analyze(
     let t = Instant::now();
     let (summary, action, model) = match task {
         Task::TerminalFix => tasks::terminal(llm, &text, &ctx)?,
-        Task::Reply => tasks::reply_with_mode(llm, &ocr, cap.width, cap.height, &text, &ctx, hint == AppHint::Email)?,
+        Task::Reply => tasks::reply_with_mode(llm, &ocr, Some(&cap.bgra), cap.width, cap.height, &text, &ctx, hint == AppHint::Email)?,
         Task::PdfSummary => tasks::pdf_summary(llm, &text, &ctx)?,
         Task::Spreadsheet => tasks::spreadsheet(llm, &text, &ctx)?,
         Task::FormFill => tasks::form_fill(llm, &text, &ctx)?,
@@ -275,21 +275,24 @@ fn analyze(
     };
     let model_ms = ms(t);
 
-    // Memory: remember what was seen (background, never slows this reply).
-    let excerpt: String = text.chars().take(500).collect();
-    memory::remember(
-        memory::kind::SCREEN,
-        &cap.process,
-        &cap.title,
-        &format!("{} | {} | seen: {}", task.label(), summary, excerpt),
-        false,
-    );
-    if task == Task::Reply {
-        let bubbles = chat::parse(&ocr, cap.width as f32, cap.height as f32);
-        if !bubbles.is_empty() {
-            memory::remember(memory::kind::CHAT, &cap.process, &cap.title, &chat::transcript(&bubbles, 12), true);
+    // Memory: log raw turn for background Tokio idle consolidation (zero LLM calls, <1 ms).
+    let assistant_output = match &action {
+        Action::Command { cmd, .. } => format!("{summary} | command: {cmd}"),
+        Action::Reply { text } | Action::Copy { text } | Action::Summary { text } => {
+            format!("{summary} | {text}")
         }
-    }
+        Action::Plan { steps } => {
+            let s = steps.iter().map(|st| st.label()).collect::<Vec<_>>().join("; ");
+            format!("{summary} | steps: {s}")
+        }
+        _ => summary.clone(),
+    };
+    let user_turn = if query.trim().is_empty() {
+        text.chars().take(500).collect::<String>()
+    } else {
+        query.clone()
+    };
+    memory::log_turn(&cap.process, &cap.title, &user_turn, &assistant_output);
     let context = match (&latest, task) {
         (Some(l), _) => l.clone(),
         (None, Task::TerminalFix) => last_lines(&text, 4),

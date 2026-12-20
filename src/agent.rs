@@ -497,7 +497,7 @@ pub fn execute(steps: &[Step], ex: &Exec) -> Result<String> {
                     );
                 let req = if generic_reply { None } else { Some(instruction.as_str()) };
                 let tctx = crate::tasks::Ctx { request: req, memory: None };
-                let (_, action, _) = crate::tasks::reply(&crate::llm::Llm::new(), &ocr, cap.width, cap.height, &text, &tctx)
+                let (_, action, _) = crate::tasks::reply(&crate::llm::Llm::new(), &ocr, Some(&cap.bgra), cap.width, cap.height, &text, &tctx)
                     .with_context(ctx)?;
                 if let crate::types::Action::Reply { text: reply_text } = action {
                     crate::actions::paste_into(cap.hwnd, &reply_text, false).with_context(ctx)?;
