@@ -25,8 +25,10 @@ rust_xlsxwriter = "0.79"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 eframe = "0.29"
-# No TLS at all: the app can only speak plain HTTP to Ollama on 127.0.0.1.
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart"] }
+# Plain HTTP for local engines; rustls (https) only for the cloud APIs you opt into.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "rustls-tls"] }
+# Claude: Anthropic's official Rust SDK (async; run on its own small Tokio runtime, see claude.rs).
+anthropic = { version = "0.4.0", default-features = false, features = ["rustls"] }
 
 [target.'cfg(windows)'.dependencies]
 tray-icon = "0.19"

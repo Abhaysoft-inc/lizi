@@ -11,7 +11,7 @@
 
 ---
 
-Press **Ctrl+Shift+Space** in any app. Lizi captures the active window, reads it with Windows' built-in OCR, works out what you're doing, asks a local model (Ollama) for the next step, and shows it in a small Dynamic-Island-style card at the top of the screen. **Nothing runs until you press Tab.**
+Press **Ctrl+Shift+Space** in any app. Lizi captures the active window, reads it with Windows' built-in OCR, works out what you're doing, asks a local model (Ollama, or a cloud API if you choose one) for the next step, and shows it in a small Dynamic-Island-style card at the top of the screen. **Nothing runs until you press Tab.**
 
 Built in Rust for the Kaya hackathon (PS4: *A private AI helper that sees your screen*).
 
@@ -121,13 +121,14 @@ cargo build --release
 
 ## Privacy and safety
 
-- **No cloud.** The HTTP client is compiled **without TLS**, so Lizi can only talk to `127.0.0.1:11434` (Ollama) and `127.0.0.1:8178` (whisper). It works in airplane mode.
+- **Local by default.** With a local engine (Ollama, LM Studio, llama.cpp), Lizi only talks to this computer: engine addresses must be `127.0.0.1`, and it works in airplane mode.
+- **Cloud is opt-in.** In setup or Dashboard → Models you can pick **Cloud API** instead: OpenAI, Google Gemini, Claude, Groq or OpenRouter, with your own API key (saved only in `%APPDATA%\Lizi\settings.json`). Then the text Lizi reads from the window you're in, and the notes it condenses for memory, are sent to that provider over https. Voice and the memory database stay on your PC, and password manager, banking and sign-in windows are never sent.
 - **Screenshots stay in memory** and are discarded after OCR. Audio is never saved.
 - **Nothing happens without Tab.** Dangerous terminal commands (`rm -rf`, `format`, `del /s`…) can't be approved.
 - **Tasks use a fixed set of safe tools**: no shell commands, at most 6 steps, paths only inside your user folder, and files are **never overwritten or deleted**.
 - **Memory** (`%APPDATA%\Lizi\memory.db`) skips password managers, banking/UPI apps and private windows, and replaces long numbers (OTPs, phones, cards) with `[number]`. You can turn it off or clear it in the Dashboard.
 
-**Proving it in the demo:** turn on airplane mode and run every task, then check Resource Monitor → Network (no traffic from `lizi.exe` or `ollama.exe`). `netstat -ano | findstr 11434` shows Ollama listening on `127.0.0.1` only.
+**Proving it in the demo** (with a local engine): turn on airplane mode and run every task, then check Resource Monitor → Network (no traffic from `lizi.exe` or `ollama.exe`). `netstat -ano | findstr 11434` shows Ollama listening on `127.0.0.1` only.
 
 ## Speed (target: under 1.5 s)
 

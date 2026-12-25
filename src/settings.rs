@@ -3,6 +3,7 @@
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
 
@@ -11,11 +12,14 @@ use std::sync::{OnceLock, RwLock};
 pub struct Settings {
     /// Set when the first-run setup wizard has been completed.
     pub onboarded: bool,
-    /// AI engine: "ollama", "lmstudio", "llamacpp" or "openai" (any OpenAI-compatible server).
+    /// AI engine. On this computer: "ollama", "lmstudio", "llamacpp" or "openai" (any
+    /// OpenAI-compatible server). Cloud (opt-in): "openai_api", "gemini", "anthropic", "groq", "openrouter".
     pub engine: String,
     /// Base address of the AI engine, e.g. http://127.0.0.1:11434 (Ollama) or
-    /// http://127.0.0.1:1234/v1 (LM Studio). Plain http only: Lizi has no TLS, so no cloud.
+    /// https://api.openai.com/v1. Local engines must be on this computer; cloud ones use https.
     pub llm_url: String,
+    /// API keys for cloud engines, by engine id. Stored in this file on your PC only.
+    pub api_keys: BTreeMap<String, String>,
     /// whisper.cpp server for voice, e.g. http://127.0.0.1:8178
     pub whisper_url: String,
     /// Read the screen and act.
@@ -60,6 +64,7 @@ impl Default for Settings {
             onboarded: false,
             engine: "ollama".into(),
             llm_url: "http://127.0.0.1:11434".into(),
+            api_keys: BTreeMap::new(),
             whisper_url: "http://127.0.0.1:8178".into(),
             act_hotkey: "Ctrl+Shift+Space".into(),
             voice_hotkey: "Ctrl+Alt+Space".into(),

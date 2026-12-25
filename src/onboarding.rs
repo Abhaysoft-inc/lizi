@@ -110,8 +110,9 @@ impl Wizard {
     fn test_connection(&self, ctx: &egui::Context) {
         *self.conn.lock().unwrap() = Conn::Checking;
         let (engine, url, conn, ctx) = (self.s.engine.clone(), self.s.llm_url.clone(), self.conn.clone(), ctx.clone());
+        let key = self.key();
         std::thread::spawn(move || {
-            let r = match crate::llm::list_models(&engine, &url, 2500) {
+            let r = match crate::llm::list_models(&engine, &url, &key, 2500) {
                 Ok(m) => Conn::Ok(m),
                 Err(e) => Conn::Failed(format!("{e}")),
             };
@@ -130,11 +131,16 @@ impl Wizard {
                 Ok(()) => "Downloaded".into(),
                 Err(e) => format!("Failed: {e}"),
             });
-            if let Ok(list) = crate::llm::list_models("ollama", &url, 2500) {
+            if let Ok(list) = crate::llm::list_models("ollama", &url, "", 2500) {
                 *conn.lock().unwrap() = Conn::Ok(list);
             }
             ctx.request_repaint();
         });
+    }
+
+    /// API key typed for the selected engine (empty for local engines).
+    fn key(&self) -> String {
+        self.s.api_keys.get(&self.s.engine).cloned().unwrap_or_default()
     }
 
     fn models(&self) -> Vec<String> {
@@ -244,6 +250,8 @@ impl Wizard {
                         });
                     }
                 }
+            } else if config::is_cloud(&self.s.engine) {
+                Self::status(ui, pal().amber, &format!("Not offered by {} for this key", config::engine_name(&self.s.engine)));
             } else {
                 Self::status(ui, pal().amber, &format!("Not loaded in {}", config::engine_name(&self.s.engine)));
             }
@@ -261,35 +269,45 @@ impl Wizard {
             ui.label(RichText::new("Hi, I'm Lizi").size(28.0).strong().color(pal().text));
             ui.add_space(6.0);
             ui.label(RichText::new("Press a shortcut and I'll help with what's on your screen.").size(14.5).color(pal().muted));
-            ui.label(RichText::new("Everything runs on this computer.").size(14.5).color(pal().muted));
+            ui.label(RichText::new("Runs on this computer, or on a cloud AI if you choose.").size(14.5).color(pal().muted));
         });
     }
 
     fn engine(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        Self::title(ui, "Where do your models run?", "Not sure? Pick Ollama.");
+        Self::title(ui, "Where do your models run?", "Not sure? Pick Ollama: free and private.");
         let mut changed = false;
-        let items: Vec<(String, &str)> = config::ENGINES
-            .iter()
-            .map(|(k, _, _)| {
-                let short = match *k {
-                    "ollama" => "Ollama",
-                    "lmstudio" => "LM Studio",
-                    "llamacpp" => "llama.cpp",
-                    _ => "Other",
-                };
-                (k.to_string(), short)
-            })
-            .collect();
-        let before = self.s.engine.clone();
-        if kit::tabs(ui, &mut self.s.engine, &items) && before != self.s.engine {
-            if let Some((_, _, url)) = config::ENGINES.iter().find(|(k, _, _)| *k == self.s.engine) {
-                self.s.llm_url = url.to_string();
-            }
+        if kit::engine_picker(ui, &mut self.s.engine) {
+            self.s.llm_url = config::engine_url(&self.s.engine).to_string();
             changed = true;
+        }
+        let cloud = config::is_cloud(&self.s.engine);
+        if cloud {
+            ui.add_space(22.0);
+            Self::field_label(ui, &format!("{} API key · get one at {}", config::engine_name(&self.s.engine), config::api_key_help(&self.s.engine)));
+            let mut key = self.key();
+            let r = kit::secret_input(ui, "api_key", &mut key, "paste your key", ui.available_width());
+            let key = key.trim().to_string();
+            if key.is_empty() {
+                self.s.api_keys.remove(&self.s.engine);
+            } else {
+                self.s.api_keys.insert(self.s.engine.clone(), key);
+            }
+            if r.lost_focus() {
+                changed = true;
+            }
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(format!(
+                    "When you press the shortcut, the text Lizi reads from your window goes to {}, and so do the notes Lizi keeps for memory. Voice and password or banking windows stay on this computer.",
+                    config::engine_name(&self.s.engine)
+                ))
+                .size(12.5)
+                .color(pal().muted),
+            );
         }
         ui.add_space(22.0);
         Self::field_label(ui, "Address");
-        let r = kit::input(ui, "llm_url", &mut self.s.llm_url, "http://127.0.0.1:11434", ui.available_width());
+        let r = kit::input(ui, "llm_url", &mut self.s.llm_url, config::engine_url(&self.s.engine), ui.available_width());
         if r.lost_focus() {
             changed = true;
         }
@@ -306,12 +324,13 @@ impl Wizard {
             }
             Conn::Failed(e) => {
                 let hint = match self.s.engine.as_str() {
-                    "ollama" => "Ollama isn't running. Get it at ollama.com and open it.",
-                    "lmstudio" => "LM Studio's server is off. Developer → Start server.",
-                    _ => "Nothing is answering at this address.",
+                    "ollama" => "Ollama isn't running. Get it at ollama.com and open it.".to_string(),
+                    "lmstudio" => "LM Studio's server is off. Developer → Start server.".to_string(),
+                    _ if cloud => e.clone(),
+                    _ => "Nothing is answering at this address.".to_string(),
                 };
                 ui.horizontal(|ui| {
-                    Self::status(ui, pal().red, hint).on_hover_text(e);
+                    Self::status(ui, pal().red, &hint).on_hover_text(e);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if kit::button_ex(ui, "Retry", Variant::Ghost, Size::Sm, true).clicked() {
                             changed = true;
@@ -320,7 +339,7 @@ impl Wizard {
                 });
             }
         }
-        if let Some(p) = config::url_problem(&self.s.llm_url) {
+        if let Some(p) = config::engine_url_problem(&self.s.engine, &self.s.llm_url) {
             ui.add_space(4.0);
             Self::status(ui, pal().amber, &p.to_string());
         }
@@ -334,12 +353,26 @@ impl Wizard {
         let ollama = self.s.engine == "ollama";
         let (rec_text, rec_vision, gpu) = recommend(&self.gpu);
         let (rec_text, rec_vision) = if ollama { (rec_text, rec_vision) } else { ("", "") };
-        let sub = if ollama { format!("Picked for your {gpu}.") } else { format!("From what's loaded in {}.", config::engine_name(&self.s.engine)) };
+        let sub = if ollama {
+            format!("Picked for your {gpu}.")
+        } else if config::is_cloud(&self.s.engine) {
+            format!("Models your {} key can use. A fast, small one keeps replies under a second or two.", config::engine_name(&self.s.engine))
+        } else {
+            format!("From what's loaded in {}.", config::engine_name(&self.s.engine))
+        };
         let sub = if self.gpu.is_none() && ollama { gpu } else { sub };
         Self::title(ui, "Pick a model", &sub);
 
         if ollama && (self.s.text_model.is_empty() || (!models.is_empty() && !models.contains(&self.s.text_model) && models.iter().all(|m| m != rec_text) && self.s.text_model != rec_text)) {
             self.s.text_model = rec_text.into();
+        }
+        // A model name from another engine (e.g. a local qwen after switching to the cloud) won't work there.
+        if !ollama && !models.is_empty() {
+            for m in [&mut self.s.text_model, &mut self.s.vision_model] {
+                if !models.contains(m) {
+                    m.clear();
+                }
+            }
         }
         let mut text = self.s.text_model.clone();
         let mut vision = self.s.vision_model.clone();

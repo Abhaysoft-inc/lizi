@@ -14,19 +14,63 @@ pub fn voice_hotkey() -> String {
     settings::get().voice_hotkey
 }
 
-/// AI engine kinds offered in setup, with their usual local address.
+/// AI engines offered in setup: (id, name, usual address). Local ones first, then the
+/// cloud APIs, which are only used if you pick one and add your key.
 pub const ENGINES: &[(&str, &str, &str)] = &[
     ("ollama", "Ollama", "http://127.0.0.1:11434"),
     ("lmstudio", "LM Studio", "http://127.0.0.1:1234/v1"),
     ("llamacpp", "llama.cpp server", "http://127.0.0.1:8080/v1"),
     ("openai", "Other (OpenAI-compatible)", "http://127.0.0.1:8000/v1"),
+    ("openai_api", "OpenAI", "https://api.openai.com/v1"),
+    ("gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai"),
+    ("anthropic", "Claude", "https://api.anthropic.com"),
+    ("groq", "Groq", "https://api.groq.com/openai/v1"),
+    ("openrouter", "OpenRouter", "https://openrouter.ai/api/v1"),
 ];
 
 pub fn engine_name(engine: &str) -> &'static str {
     ENGINES.iter().find(|e| e.0 == engine).map(|e| e.1).unwrap_or("Ollama")
 }
 
-/// Ollama speaks its own API; everything else uses the OpenAI-compatible one.
+/// Short label for the engine tabs.
+pub fn engine_short(engine: &str) -> &'static str {
+    match engine {
+        "ollama" => "Ollama",
+        "lmstudio" => "LM Studio",
+        "llamacpp" => "llama.cpp",
+        "openai" => "Other",
+        "openai_api" => "OpenAI",
+        "gemini" => "Gemini",
+        "anthropic" => "Claude",
+        "groq" => "Groq",
+        "openrouter" => "OpenRouter",
+        _ => "Other",
+    }
+}
+
+/// Usual address of an engine.
+pub fn engine_url(engine: &str) -> &'static str {
+    ENGINES.iter().find(|e| e.0 == engine).map(|e| e.2).unwrap_or("http://127.0.0.1:11434")
+}
+
+/// Cloud API engines: screen text leaves this computer, so they need an explicit pick and a key.
+pub fn is_cloud(engine: &str) -> bool {
+    matches!(engine, "openai_api" | "gemini" | "anthropic" | "groq" | "openrouter")
+}
+
+/// Where to get an API key for a cloud engine.
+pub fn api_key_help(engine: &str) -> &'static str {
+    match engine {
+        "openai_api" => "platform.openai.com/api-keys",
+        "gemini" => "aistudio.google.com/apikey",
+        "anthropic" => "platform.claude.com (or leave empty after `ant auth login`)",
+        "groq" => "console.groq.com/keys",
+        "openrouter" => "openrouter.ai/keys",
+        _ => "",
+    }
+}
+
+/// Ollama speaks its own API; everything else uses the OpenAI-compatible one (Claude its own SDK).
 pub fn is_ollama() -> bool {
     settings::get().engine == "ollama"
 }
@@ -36,17 +80,34 @@ pub fn llm_url() -> String {
     env_or("LIZI_LLM_URL", settings::get().llm_url).trim_end_matches('/').to_string()
 }
 
+/// API key for the current engine. `LIZI_API_KEY` wins (for scripts and benchmarks).
+pub fn api_key() -> String {
+    let s = settings::get();
+    std::env::var("LIZI_API_KEY").unwrap_or_else(|_| s.api_keys.get(&s.engine).cloned().unwrap_or_default()).trim().to_string()
+}
+
+/// Problems with an AI engine address, if any (shown in setup and the Dashboard).
+pub fn engine_url_problem(engine: &str, url: &str) -> Option<String> {
+    if !is_cloud(engine) {
+        return url_problem(url);
+    }
+    if !url.trim().starts_with("https://") {
+        return Some("Cloud APIs need an https:// address, so your key and screen text are encrypted.".into());
+    }
+    None
+}
+
 /// True if the address points at this computer.
 pub fn is_local(url: &str) -> bool {
     let host = url.split("://").nth(1).unwrap_or(url).split(['/', ':']).next().unwrap_or("");
     matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
 }
 
-/// Problems with an engine / whisper address, if any (shown in setup and the Dashboard).
+/// Problems with a local engine / whisper address, if any (shown in setup and the Dashboard).
 pub fn url_problem(url: &str) -> Option<String> {
     let u = url.trim();
     if u.starts_with("https://") {
-        return Some("https isn't supported: Lizi has no TLS on purpose, so it can't reach cloud servers. Use a local http:// address.".into());
+        return Some("Use the local http:// address. To use a cloud API, pick Cloud API above.".into());
     }
     if !u.starts_with("http://") {
         return Some("Address must start with http://".into());
@@ -57,8 +118,9 @@ pub fn url_problem(url: &str) -> Option<String> {
     None
 }
 
-/// Hard timeout for one model call.
+/// Hard timeout for one model call (cloud calls get a bit more for the network).
 pub const LLM_TIMEOUT_SECS: u64 = 20;
+pub const CLOUD_TIMEOUT_SECS: u64 = 30;
 /// Compact context = half the KV cache VRAM and faster prompt processing on 4-6 GB GPUs.
 pub const NUM_CTX: u32 = 2048;
 

@@ -155,6 +155,15 @@ pub enum BadgeVariant {
 /// soft focus ring instead of egui's thin blue outline. Same height as a ComboBox
 /// row, so fields and dropdowns line up.
 pub fn input(ui: &mut Ui, salt: &str, text: &mut String, hint: &str, width: f32) -> Response {
+    input_ex(ui, salt, text, hint, width, false)
+}
+
+/// `input` that shows dots instead of the text (API keys).
+pub fn secret_input(ui: &mut Ui, salt: &str, text: &mut String, hint: &str, width: f32) -> Response {
+    input_ex(ui, salt, text, hint, width, true)
+}
+
+fn input_ex(ui: &mut Ui, salt: &str, text: &mut String, hint: &str, width: f32, password: bool) -> Response {
     let p = pal();
     let id = ui.id().with(("kit_input", salt));
     let (rect, frame_resp) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
@@ -177,6 +186,7 @@ pub fn input(ui: &mut Ui, salt: &str, text: &mut String, hint: &str, width: f32)
         inner,
         egui::TextEdit::singleline(text)
             .id(id)
+            .password(password)
             .frame(false)
             .hint_text(RichText::new(hint).color(p.muted))
             .font(FontId::proportional(14.0))
@@ -189,6 +199,28 @@ pub fn input(ui: &mut Ui, salt: &str, text: &mut String, hint: &str, width: f32)
         resp.request_focus();
     }
     resp.on_hover_cursor(egui::CursorIcon::Text)
+}
+
+/// AI engine picker: "This computer" or "Cloud API", then the engines of that kind.
+/// Returns true if the engine changed (the caller then resets the address).
+pub fn engine_picker(ui: &mut Ui, engine: &mut String) -> bool {
+    let cloud = crate::config::is_cloud(engine);
+    let mut kind = if cloud { "cloud" } else { "local" }.to_string();
+    let mut changed = false;
+    if tabs(ui, &mut kind, &[("local".to_string(), "This computer"), ("cloud".to_string(), "Cloud API")]) {
+        *engine = if kind == "cloud" { "openai_api" } else { "ollama" }.to_string();
+        changed = true;
+    }
+    ui.add_space(8.0);
+    let items: Vec<(String, &str)> = crate::config::ENGINES
+        .iter()
+        .filter(|(k, _, _)| crate::config::is_cloud(k) == (kind == "cloud"))
+        .map(|(k, _, _)| (k.to_string(), crate::config::engine_short(k)))
+        .collect();
+    if tabs(ui, engine, &items) {
+        changed = true;
+    }
+    changed
 }
 
 /// "Ctrl+Shift+Space" as a row of key caps; click it to record new keys.

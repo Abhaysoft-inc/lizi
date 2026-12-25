@@ -6,6 +6,7 @@ mod actions;
 mod agent;
 mod audio;
 mod chat;
+mod claude;
 mod config;
 mod dashboard;
 mod demo;

@@ -195,6 +195,11 @@ fn analyze(
     stt_ms: f64,
 ) -> Result<Proposal> {
     let hint = router::app_hint(&cap.process, &cap.title);
+    // Password managers, banking and sign-in windows never go to a cloud API.
+    let engine = crate::settings::get().engine;
+    if config::is_cloud(&engine) && memory::is_sensitive(&cap.process, &cap.title) {
+        anyhow::bail!("This looks like a password, banking or sign-in window, so Lizi won't send it to {}.", config::engine_name(&engine));
+    }
 
     // OCR. Terminals: only the bottom rows (a zero-copy slice of the buffer).
     let t = Instant::now();

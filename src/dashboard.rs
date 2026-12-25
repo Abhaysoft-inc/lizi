@@ -108,7 +108,7 @@ fn spawn_status_poller(status: Arc<Mutex<Status>>, ctx: egui::Context) {
     std::thread::spawn(move || {
         loop {
             let st = settings::get();
-            let models = crate::llm::list_models(&st.engine, &config::llm_url(), 1500);
+            let models = crate::llm::list_models(&st.engine, &config::llm_url(), &config::api_key(), 1500);
             let (wh, wp) = config::host_port(&config::whisper_url(), 8178);
             let whisper_up = if config::is_local(&config::whisper_url()) { check_port(wp) } else { check_host(&wh, wp) };
             {
@@ -120,7 +120,8 @@ fn spawn_status_poller(status: Arc<Mutex<Status>>, ctx: egui::Context) {
                 }
             }
             ctx.request_repaint();
-            std::thread::sleep(Duration::from_secs(3));
+            // Cloud model lists barely change, and each check is a request to the provider.
+            std::thread::sleep(Duration::from_secs(if config::is_cloud(&st.engine) { 60 } else { 3 }));
         }
     });
 }
@@ -284,7 +285,7 @@ pub(crate) fn outline(ui: &mut Ui, text: &str) -> bool {
     crate::kit::button(ui, text, crate::kit::Variant::Outline)
 }
 
-fn model_combo(ui: &mut Ui, id: &str, value: &mut String, models: &[String], allow_same: bool) {
+fn model_combo(ui: &mut Ui, id: &str, value: &mut String, models: &[String], allow_same: bool, ollama: bool) {
     let shown = if value.is_empty() { "Same as text model".to_string() } else { value.clone() };
     egui::ComboBox::from_id_salt(id).width(316.0).selected_text(shown).show_ui(ui, |ui| {
         if allow_same {
@@ -294,11 +295,12 @@ fn model_combo(ui: &mut Ui, id: &str, value: &mut String, models: &[String], all
             ui.selectable_value(value, m.clone(), m);
         }
         if models.is_empty() {
-            ui.label(RichText::new("Ollama not reachable: no models listed").color(pal().muted));
+            ui.label(RichText::new("AI engine not reachable: no models listed").color(pal().muted));
         }
     });
     if !value.is_empty() && !models.is_empty() && !models.contains(value) {
-        ui.label(RichText::new(format!("'{value}' is not downloaded. Run: ollama pull {value}")).color(pal().amber).size(12.5));
+        let msg = if ollama { format!("'{value}' is not downloaded. Run: ollama pull {value}") } else { format!("'{value}' isn't offered by this engine. Pick another.") };
+        ui.label(RichText::new(msg).color(pal().amber).size(12.5));
     }
 }
 
@@ -534,7 +536,12 @@ impl Dashboard {
         let st = self.status.lock().unwrap().clone();
         ui.set_max_width(640.0);
         ui.heading("Overview");
-        ui.label(RichText::new("Everything runs on this laptop.").color(pal().muted));
+        let privacy = if config::is_cloud(&self.saved.engine) {
+            format!("Screen text goes to {} when you ask. Voice and memory storage stay on this laptop.", config::engine_name(&self.saved.engine))
+        } else {
+            "Everything runs on this laptop.".to_string()
+        };
+        ui.label(RichText::new(privacy).color(pal().muted));
         ui.add_space(18.0);
 
         // Status: one quiet line of dots.
@@ -718,35 +725,65 @@ impl Dashboard {
     fn models(&mut self, ui: &mut Ui) {
         let models = self.status.lock().unwrap().models.clone();
         ui.heading("Models");
-        ui.label(RichText::new("Models run in your local AI engine. On a 6 GB GPU, keep them small.").color(pal().muted));
+        let cloud = config::is_cloud(&self.edit.engine);
+        let sub = if cloud {
+            format!("Models run on {}'s servers, with your API key.", config::engine_name(&self.edit.engine))
+        } else {
+            "Models run in your local AI engine. On a 6 GB GPU, keep them small.".to_string()
+        };
+        ui.label(RichText::new(sub).color(pal().muted));
         card(ui, |ui| {
-            section(ui, "AI engine", "Which app runs your models, and where (host:port).");
-            let items: Vec<(String, &str)> = config::ENGINES.iter().map(|(k, n, _)| (k.to_string(), *n)).collect();
-            if crate::kit::tabs(ui, &mut self.edit.engine, &items) {
-                if let Some((_, _, url)) = config::ENGINES.iter().find(|e| e.0 == self.edit.engine) {
-                    self.edit.llm_url = url.to_string();
-                }
+            section(ui, "AI engine", "On this computer (private, free), or a cloud API with your own key.");
+            if crate::kit::engine_picker(ui, &mut self.edit.engine) {
+                self.edit.llm_url = config::engine_url(&self.edit.engine).to_string();
             }
             ui.add_space(10.0);
-            crate::kit::input(ui, "llm_url", &mut self.edit.llm_url, "http://127.0.0.1:11434", 340.0);
-            if let Some(p) = config::url_problem(&self.edit.llm_url) {
+            crate::kit::input(ui, "llm_url", &mut self.edit.llm_url, config::engine_url(&self.edit.engine), 340.0);
+            if let Some(p) = config::engine_url_problem(&self.edit.engine, &self.edit.llm_url) {
                 ui.label(RichText::new(p.to_string()).color(pal().amber).size(12.5));
             }
-            if self.edit.engine != self.saved.engine || self.edit.llm_url != self.saved.llm_url {
+            if cloud {
+                ui.add_space(10.0);
+                let engine = self.edit.engine.clone();
+                let mut key = self.edit.api_keys.get(&engine).cloned().unwrap_or_default();
+                crate::kit::secret_input(ui, "api_key", &mut key, "API key", 340.0);
+                let key = key.trim().to_string();
+                if key.is_empty() {
+                    self.edit.api_keys.remove(&engine);
+                } else {
+                    self.edit.api_keys.insert(engine.clone(), key);
+                }
+                ui.label(RichText::new(format!("Get a key at {}. It's saved only in settings.json on this PC.", config::api_key_help(&engine))).color(pal().muted).size(12.5));
+                ui.label(
+                    RichText::new(format!(
+                        "Screen text you send, and the notes Lizi keeps for memory, go to {}. Password and banking windows are never sent.",
+                        config::engine_name(&engine)
+                    ))
+                    .color(pal().muted)
+                    .size(12.5),
+                );
+            }
+            if self.edit.engine != self.saved.engine || self.edit.llm_url != self.saved.llm_url || self.edit.api_keys != self.saved.api_keys {
                 ui.label(RichText::new("Save & apply, then the model lists below refresh from the new engine.").color(pal().muted).size(12.5));
             }
         });
+        let ollama = self.saved.engine == "ollama";
+        let text_hint = if cloud {
+            "Terminal fixes, replies and suggestions. Pick a fast, small model for snappy replies."
+        } else {
+            "Terminal fixes, replies and suggestions. Fastest on your RTX 3050: qwen3:1.7b (≈1.0 s)."
+        };
         card(ui, |ui| {
-            section(ui, "Text model", "Terminal fixes, replies and suggestions. Fastest on your RTX 3050: qwen3:1.7b (≈1.0 s).");
-            model_combo(ui, "text", &mut self.edit.text_model, &models, false);
+            section(ui, "Text model", text_hint);
+            model_combo(ui, "text", &mut self.edit.text_model, &models, false, ollama);
         });
         card(ui, |ui| {
             section(ui, "Terminal-fix model", "Optional. A separate model means a reload (seconds) when switching.");
-            model_combo(ui, "code", &mut self.edit.code_model, &models, true);
+            model_combo(ui, "code", &mut self.edit.code_model, &models, true, ollama);
         });
         card(ui, |ui| {
             section(ui, "Vision model", "Used when the screen has little text (images, charts).");
-            model_combo(ui, "vision", &mut self.edit.vision_model, &models, false);
+            model_combo(ui, "vision", &mut self.edit.vision_model, &models, false, ollama);
             ui.add_space(6.0);
             slider(ui, egui::Slider::new(&mut self.edit.min_ocr_words, 5..=80).text("use vision below this many words"));
         });
